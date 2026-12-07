@@ -136,6 +136,7 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
             yos.music.player.data.repositories.PerSongQualityIntent.preload()
             // 解析地址缓存同样跨重启保留：30 分钟内重启可免去第一首的 /song/url 解析
             yos.music.player.data.repositories.KugouRepository.preloadUrlCache()
+            yos.music.player.data.repositories.LocalOnlineMatchStore.version.intValue
             yos.music.player.data.objects.ArtistPresentationCache.preload()
             // 资料库在线数据对象同样在主线程提前建好 State，避免 IO 预热线程先触碰
             // mutableStateOf 导致主线程首帧抛 "Reading a state that was created after the snapshot was taken"。

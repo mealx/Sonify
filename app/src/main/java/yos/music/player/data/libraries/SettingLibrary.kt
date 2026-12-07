@@ -275,6 +275,33 @@ object SettingsLibrary {
     )
 
     /**
+     * 播放本地歌曲时自动在线匹配封面与逐字歌词
+     */
+    var LocalOnlineAutoMatch by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_library_local_online_auto_match",
+        initialValue = true
+    )
+
+    /**
+     * 本地歌曲优先使用在线高清封面（开启时即使已有内嵌封面也优先展示在线封面）
+     */
+    var LocalPreferOnlineCover by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_library_local_prefer_online_cover",
+        initialValue = true
+    )
+
+    /**
+     * 本地歌曲优先使用在线逐字歌词（开启时即使已有本地/内嵌歌词也优先展示在线 KRC 歌词）
+     */
+    var LocalPreferOnlineLyric by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_library_local_prefer_online_lyric",
+        initialValue = true
+    )
+
+    /**
      * 歌词字体字重（支持 100..900 无极调节，默认 "800"；向后兼容旧版 "Thin".."Black" 枚举名）
      */
     var LyricFontWeight by mutableDataSaverStateOf(
@@ -1027,6 +1054,9 @@ object SettingsLibrary {
         UseNewLibrary = true
         LibraryPinnedIds = ""
         RefreshEveryTime = false
+        LocalOnlineAutoMatch = true
+        LocalPreferOnlineCover = true
+        LocalPreferOnlineLyric = true
         LyricFontWeight = "800"
         LyricLineBalance = false
         LyricDuetAlignment = true

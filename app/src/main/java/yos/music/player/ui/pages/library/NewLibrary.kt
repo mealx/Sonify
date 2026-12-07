@@ -957,6 +957,15 @@ fun NewLibrary(
                         )
                     }
 
+                    // 2b. 本地音乐一键在线匹配封面与歌词卡片
+                    item("local_batch_match_card", contentType = "local_batch_match_card") {
+                        Spacer(Modifier.height(14.dp))
+                        yos.music.player.ui.widgets.basic.LocalBatchMatchCard(
+                            localSongs = localSongs,
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        )
+                    }
+
                     // 3. 最近播放（仅筛选本地有效曲目，复用在线同款横向吸附封面栏）
                     if (localRecentPlayedSongs.isNotEmpty()) {
                         item("local_recent_songs_section", contentType = "recent_songs_section") {

@@ -159,13 +159,24 @@ object MusicLibrary {
     // 原 getter 在 filter 内嵌套 folders flatMap，每次访问 O(N×H) 主线程重算，
     // 滑动列表逐行触发导致严重卡顿
     private val songsCache = derivedStateOf {
+        // 订阅在线匹配版本号与封面优先级开关，匹配完成或切开关后列表与车机即时刷新
+        @Suppress("UNUSED_VARIABLE")
+        val matchVer = yos.music.player.data.repositories.LocalOnlineMatchStore.version.intValue
+        val preferOnlineCover = SettingsLibrary.LocalPreferOnlineCover
         val hiddenUris = folders
             .filter { it.path in hideFolders }
             .flatMap { it.songs }
             .map { it.uri }
             .toHashSet()
         val hiddenSongs = hideSongs.toHashSet()
-        songSaver.filter { it !in hiddenSongs && it.uri !in hiddenUris }
+        songSaver
+            .filter { it !in hiddenSongs && it.uri !in hiddenUris }
+            .map { song ->
+                yos.music.player.data.repositories.LocalOnlineMatchStore.applyToItem(
+                    song,
+                    preferOnlineCover = preferOnlineCover
+                )
+            }
     }
 
     val songs: List<YosMediaItem>

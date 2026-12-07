@@ -79,6 +79,11 @@ fun LibraryOverview(
         },
         titleHorizontalPadding = 34.5.dp,
         content = {
+            item("local_online_match_settings", contentType = "local_online_match_settings") {
+                yos.music.player.ui.widgets.basic.LocalOnlineMatchSettingsSection(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+            }
             yosRoundColumn {
                 itemsIndexed(
                     folders,

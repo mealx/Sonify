@@ -2073,7 +2073,7 @@ object MediaController {
      * **跳过写盘**：那次结果的 KRC/翻译可能残缺，落盘会把瞬时失败固化成永久"无翻译"
      * 的负缓存；不落盘则下次播放未命中磁盘自然重取。上屏不受影响（翻译可能仍来自 LRC 响应）。
      */
-    private suspend fun fetchAndCacheLyrics(hash: String): LyricDiskCache.CachedLyrics {
+    internal suspend fun fetchAndCacheLyrics(hash: String): LyricDiskCache.CachedLyrics {
         val lyrics = KugouRepository.getLyrics(hash).getOrThrow()
         val dto = LyricDiskCache.CachedLyrics(
             lrc = lyrics.lrc,
@@ -2164,7 +2164,7 @@ object MediaController {
         }
     }
 
-    private fun parseOnlineLyrics(
+    internal fun parseOnlineLyrics(
         mediaId: String,
         lyrics: LyricDiskCache.CachedLyrics
     ): LyricLoadCoordinator.Payload = synchronized(lyricParseLock) {
@@ -2204,6 +2204,43 @@ object MediaController {
                 entries = lrcEntries,
                 otherSideForLines = MediaViewModelObject.otherSideForLines.toList()
             )
+        }
+    }
+
+    /**
+     * 本地歌曲手动/自动在线匹配完成后热更新当前播放页封面与歌词（不中断播放）。
+     */
+    fun refreshLocalMatchedTrack(mediaId: String?) {
+        if (mediaId.isNullOrBlank()) return
+        val current = musicPlaying.value ?: return
+        if (current.mediaId != mediaId) return
+        val updated = yos.music.player.data.repositories.LocalOnlineMatchStore.applyToItem(
+            current,
+            preferOnlineCover = SettingsLibrary.LocalPreferOnlineCover
+        )
+        CoroutineScope(Dispatchers.Main).launch {
+            if (musicPlaying.value?.mediaId == mediaId) {
+                musicPlaying.value = updated
+                MediaViewModelObject.bitmap.value = updated.thumb
+            }
+        }
+        val match = yos.music.player.data.repositories.LocalOnlineMatchStore.get(mediaId) ?: return
+        CoroutineScope(Dispatchers.IO).launch {
+            val ctx = appContext
+            val cached = ctx?.let { LyricDiskCache.read(it, match.hash) }
+            val lyrics = cached ?: runCatching { fetchAndCacheLyrics(match.hash) }.getOrNull() ?: return@launch
+            val payload = parseOnlineLyrics(mediaId, lyrics)
+            withContext(Dispatchers.Main) {
+                if (musicPlaying.value?.mediaId == mediaId) {
+                    MediaViewModelObject.lrcEntries.value = payload.entries
+                    MediaViewModelObject.otherSideForLines.clear()
+                    MediaViewModelObject.otherSideForLines.addAll(payload.otherSideForLines)
+                    MediaViewModelObject.syncedLyrics.value = payload.syncedLyrics
+                    MediaViewModelObject.lyricMediaId.value = mediaId
+                    MediaViewModelObject.lyricLoading.value = false
+                    publishSuperIslandLyric(mediaId, payload.entries)
+                }
+            }
         }
     }
 
@@ -3883,23 +3920,70 @@ class YosPlaybackService : MediaSessionService() {
                     MediaViewModelObject.syncedLyrics.value = null
                     MediaViewModelObject.lyricLoading.value = true
                     CoroutineScope(Dispatchers.IO).launch {
-                        val rawContent = runCatching {
-                            val fromSidecar = sidecarFile?.let { file ->
-                                println("读取本地歌词：${file.path}")
-                                AudioMetadataUtils.loadLrcFile(this@YosPlaybackService, file.path)
+                        val preferOnlineLyric = SettingsLibrary.LocalPreferOnlineLyric
+                        val currentYosItem = yos.music.player.code.MediaController.musicPlaying.value
+                            ?.takeIf { it.mediaId == mediaId }
+                        var onlineMatch = mediaId?.let {
+                            yos.music.player.data.repositories.LocalOnlineMatchStore.get(it)
+                        }
+                        if (onlineMatch == null && SettingsLibrary.LocalOnlineAutoMatch && currentYosItem != null) {
+                            onlineMatch = yos.music.player.data.repositories.LocalOnlineMatchStore
+                                .matchSongAuto(applicationContext, currentYosItem)
+                            if (onlineMatch != null) {
+                                val updatedCoverItem = yos.music.player.data.repositories.LocalOnlineMatchStore
+                                    .applyToItem(currentYosItem, SettingsLibrary.LocalPreferOnlineCover)
+                                withContext(Dispatchers.Main) {
+                                    if (yos.music.player.code.MediaController.musicPlaying.value?.mediaId == mediaId) {
+                                        yos.music.player.code.MediaController.musicPlaying.value = updatedCoverItem
+                                        MediaViewModelObject.bitmap.value = updatedCoverItem.thumb
+                                    }
+                                }
                             }
-                            fromSidecar?.takeIf { it.isNotBlank() } ?: run {
-                                if (thisPath != null) println("未找到同名 .ttml/.lrc，尝试读取内嵌歌词")
-                                thisPath?.let { AudioMetadataUtils.loadEmbeddedLyric(it) }
+                        }
+
+                        suspend fun loadOnlineMatchedPayload(hash: String): LyricLoadCoordinator.Payload? {
+                            val ctx = yos.music.player.code.MediaController.appContext ?: applicationContext
+                            val cached = LyricDiskCache.read(ctx, hash)
+                            val dto = cached ?: runCatching {
+                                YosControllerObject.fetchAndCacheLyrics(hash)
+                            }.getOrNull() ?: return null
+                            return YosControllerObject.parseOnlineLyrics(mediaId.orEmpty(), dto)
+                        }
+
+                        val onlinePreferredPayload = if (preferOnlineLyric && onlineMatch != null) {
+                            loadOnlineMatchedPayload(onlineMatch.hash)
+                        } else null
+
+                        val payload = if (onlinePreferredPayload != null && onlinePreferredPayload.entries.isNotEmpty()) {
+                            onlinePreferredPayload
+                        } else {
+                            val rawContent = runCatching {
+                                val fromSidecar = sidecarFile?.let { file ->
+                                    println("读取本地歌词：${file.path}")
+                                    AudioMetadataUtils.loadLrcFile(this@YosPlaybackService, file.path)
+                                }
+                                fromSidecar?.takeIf { it.isNotBlank() } ?: run {
+                                    if (thisPath != null) println("未找到同名 .ttml/.lrc，尝试读取内嵌歌词")
+                                    thisPath?.let { AudioMetadataUtils.loadEmbeddedLyric(it) }
+                                }
+                            }.getOrNull().orEmpty()
+
+                            if (rawContent.isBlank() && onlineMatch != null) {
+                                loadOnlineMatchedPayload(onlineMatch.hash) ?: LyricLoadCoordinator.Payload(
+                                    entries = emptyList(),
+                                    otherSideForLines = emptyList(),
+                                    syncedLyrics = null
+                                )
+                            } else {
+                                // player.duration 在部分轨道上仍是 UNSET，用 TagLib 读文件时长兜底
+                                val totalDurationMs = if (durationMs > 0) durationMs
+                                else thisPath?.let { AudioMetadataUtils.getAudioLengthMs(it) } ?: 0L
+                                YosControllerObject.parseLocalLyrics(rawContent, totalDurationMs)
                             }
-                        }.getOrNull().orEmpty()
-
-                        // player.duration 在部分轨道上仍是 UNSET，用 TagLib 读文件时长兜底
-                        val totalDurationMs = if (durationMs > 0) durationMs
-                        else thisPath?.let { AudioMetadataUtils.getAudioLengthMs(it) } ?: 0L
-
-                        val payload = YosControllerObject.parseLocalLyrics(rawContent, totalDurationMs)
-                        localKey?.let { LocalLyricCache.put(it, payload) }
+                        }
+                        if (!preferOnlineLyric) {
+                            localKey?.let { LocalLyricCache.put(it, payload) }
+                        }
 
                         withContext(Dispatchers.Main) {
                             if (p.currentMediaItem?.mediaId == mediaId) {

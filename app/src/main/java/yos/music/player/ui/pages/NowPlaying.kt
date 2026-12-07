@@ -3382,6 +3382,8 @@ private fun NowPlayingMoreMenu(
     val showAlbum = currentSong != null &&
             (currentSong.album?.isNotBlank() == true || currentSong.kugouHash() != null)
     val showPlaylistPicker = currentSong != null
+    val isLocalSong = currentSong != null && currentSong.kugouHash() == null
+    var showLocalMatchDialog by remember { mutableStateOf(false) }
     val lyricsShareHost = LocalLyricsShareHost.current
     val currentLrcEntries = MediaViewModelObject.lrcEntries.value
     val currentSyncedLyrics = MediaViewModelObject.syncedLyrics.value
@@ -3524,11 +3526,25 @@ private fun NowPlayingMoreMenu(
                     }
                 )
             }
+            if (isLocalSong) {
+                LiquidDropdownRow(
+                    text = "在线匹配信息",
+                    selected = false,
+                    isFirst = !showArtist && !showAlbum && !showPlaylistPicker && !showShareLyrics,
+                    showSelectedIcon = false,
+                    leadingIcon = painterResource(R.drawable.ic_song_recognition),
+                    onClick = {
+                        Vibrator.click(context)
+                        showLocalMatchDialog = true
+                        onDismiss()
+                    }
+                )
+            }
             MoreEntryRow(
                 title = speedTitle,
                 value = "${currentSpeed}x",
                 expanded = speedOpen,
-                isFirst = !showArtist && !showAlbum && !showPlaylistPicker && !showShareLyrics,
+                isFirst = !showArtist && !showAlbum && !showPlaylistPicker && !showShareLyrics && !isLocalSong,
                 onBounds = { speedRowBounds = it },
                 onClick = {
                     Vibrator.click(context)
@@ -3611,6 +3627,13 @@ private fun NowPlayingMoreMenu(
                 }
             }
         }
+    }
+
+    if (showLocalMatchDialog && currentSong != null) {
+        yos.music.player.ui.widgets.basic.LocalOnlineMatchDialog(
+            song = currentSong,
+            onDismiss = { showLocalMatchDialog = false }
+        )
     }
 }
 
