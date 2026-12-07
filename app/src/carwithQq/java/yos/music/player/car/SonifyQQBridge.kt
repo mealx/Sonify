@@ -33,8 +33,7 @@ import kotlin.coroutines.resume
 object SonifyQQBridge {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // 车机容器类型（避开 1 / 101，防止触发 QQ 登录公钥门控）
-    private const val FOLDER_LOCAL = 100
+    // 车机容器类型（避开 1 / 101，防止触�?QQ 登录公钥门控�?    private const val FOLDER_LOCAL = 100
     private const val FOLDER_MY_LIST = 5
     private const val FOLDER_RANK = 2
     private const val FOLDER_RECOMMEND = 3
@@ -69,7 +68,7 @@ object SonifyQQBridge {
     @Volatile
     private var autoResumedThisConnect = false
 
-    /** 已发给车机的歌曲池（ref -> YosMediaItem）与整栏缓存（folderKey -> List<YosMediaItem>） */
+    /** 已发给车机的歌曲池（ref -> YosMediaItem）与整栏缓存（folderKey -> List<YosMediaItem>�?*/
     private val servedItems = ConcurrentHashMap<String, YosMediaItem>()
     private val folderSongCache = LinkedHashMap<String, List<YosMediaItem>>()
     private val servedPages = ArrayList<ServedPage>()
@@ -90,7 +89,7 @@ object SonifyQQBridge {
         return withTimeoutOrNull(8_000L) {
             withContext(Dispatchers.Main) {
                 MediaController.mediaControl?.let { return@withContext it }
-                suspendCancellableCoroutine { cont ->
+                suspendCancellableCoroutine<Media3Controller?> { cont ->
                     val token = SessionToken(
                         context.applicationContext,
                         ComponentName(context.applicationContext, YosPlaybackService::class.java)
@@ -108,7 +107,7 @@ object SonifyQQBridge {
         }
     }
 
-    // ---------- 2. 浏览树：目录与歌曲分页 ----------
+    // ---------- 2. 浏览树：目录与歌曲分�?----------
 
     suspend fun foldersFor(folderId: String, folderType: Int, page: Int): Pair<JSONArray, Boolean> {
         val all = when (folderType) {
@@ -128,11 +127,10 @@ object SonifyQQBridge {
     }
 
     private fun rootFolders(): JSONArray = JSONArray().apply {
-        // 顶栏四栏（电台 type=4 由 CarWith 自动追加在第五栏）
-        put(folderJson(ID_LOCAL, "本地歌曲", FOLDER_LOCAL, "${MusicLibrary.songs.size} 首", "", true))
+        // 顶栏四栏（电�?type=4 �?CarWith 自动追加在第五栏�?        put(folderJson(ID_LOCAL, "本地歌曲", FOLDER_LOCAL, "${MusicLibrary.songs.size} �?, "", true))
         put(folderJson(ID_PLAYLISTS, "我的歌单", FOLDER_MY_LIST, "我喜欢与自建歌单", "", false))
-        put(folderJson(ID_RECOMMEND, "推荐歌单", FOLDER_RECOMMEND, "猜你喜欢与精选歌单", "", false))
-        put(folderJson(ID_RANKS, "排行榜", FOLDER_RANK, "热门榜单", "", false))
+        put(folderJson(ID_RECOMMEND, "推荐歌单", FOLDER_RECOMMEND, "猜你喜欢与精选歌�?, "", false))
+        put(folderJson(ID_RANKS, "排行�?, FOLDER_RANK, "热门榜单", "", false))
     }
 
     private suspend fun myPlaylistFolders(): JSONArray {
@@ -148,10 +146,10 @@ object SonifyQQBridge {
         val liked = playlists.firstOrNull { it.isDef == 2 }
         if (liked != null) {
             val likedId = PREFIX_LISTID + liked.listid.ifEmpty { liked.gid }
-            val sub = if (liked.songCount > 0) "${liked.songCount} 首" else ""
-            out.put(folderJson(likedId, "我喜欢", SONGS_LIKED, sub, liked.coverUrl, true))
+            val sub = if (liked.songCount > 0) "${liked.songCount} �? else ""
+            out.put(folderJson(likedId, "我喜�?, SONGS_LIKED, sub, liked.coverUrl, true))
         }
-        out.put(folderJson(ID_HISTORY, "最近播放", SONGS_HISTORY, "${recent.size} 首", recentCover, true))
+        out.put(folderJson(ID_HISTORY, "最近播�?, SONGS_HISTORY, "${recent.size} �?, recentCover, true))
 
         for (p in playlists) {
             if (p.isDef == 1 || p.isDef == 2) continue
@@ -160,8 +158,8 @@ object SonifyQQBridge {
             } else {
                 PREFIX_LISTID + p.listid.ifEmpty { p.gid }
             }
-            val title = p.name.ifBlank { "未命名歌单" }
-            val sub = if (p.songCount > 0) "${p.songCount} 首" else ""
+            val title = p.name.ifBlank { "未命名歌�? }
+            val sub = if (p.songCount > 0) "${p.songCount} �? else ""
             out.put(folderJson(id, title, SONGS_PLAYLIST, sub, p.coverUrl, true))
         }
         return out
@@ -170,13 +168,13 @@ object SonifyQQBridge {
     private suspend fun recommendFolders(): JSONArray {
         val out = JSONArray()
         out.put(folderJson(ID_FM, "猜你喜欢", SONGS_PLAYLIST, "私人 FM", "", true))
-        out.put(folderJson(ID_DAILY, "大家都在听", SONGS_PLAYLIST, "每日推荐", "", true))
+        out.put(folderJson(ID_DAILY, "大家都在�?, SONGS_PLAYLIST, "每日推荐", "", true))
         val playlists = KugouRepository.getRecommendPlaylists(page = 1).getOrNull().orEmpty()
         for (p in playlists) {
-            val sub = p.songCount?.takeIf { it > 0 }?.let { "$it 首" } ?: p.intro.orEmpty()
+            val sub = p.songCount?.takeIf { it > 0 }?.let { "$it �? } ?: p.intro.orEmpty()
             out.put(folderJson(PREFIX_GCID + p.globalCollectionId, p.name, SONGS_PLAYLIST, sub, p.artworkUrl, true))
         }
-        out.put(folderJson(ID_NEW_SONGS, "新歌速递", SONGS_PLAYLIST, "最新发行", "", true))
+        out.put(folderJson(ID_NEW_SONGS, "新歌速�?, SONGS_PLAYLIST, "最新发�?, "", true))
         return out
     }
 
@@ -184,18 +182,18 @@ object SonifyQQBridge {
         val out = JSONArray()
         val ranks = KugouRepository.getRankList().getOrNull().orEmpty()
         for (r in ranks) {
-            val sub = if (r.songCount > 0) "${r.songCount} 首" else "榜单"
+            val sub = if (r.songCount > 0) "${r.songCount} �? else "榜单"
             out.put(folderJson(r.rankId, r.name, SONGS_RANK, sub, r.coverUrl, true))
         }
         return out
     }
 
-    /** 车机第 5 栏「电台」(type=4)：映射到 Sonify 现有的精选场景流 */
+    /** 车机�?5 栏「电台�?type=4)：映射到 Sonify 现有的精选场景流 */
     private fun radioFolders(): JSONArray = JSONArray().apply {
-        put(folderJson(ID_FM, "私人 FM", SONGS_RADIO, "按口味持续推荐", "", true))
+        put(folderJson(ID_FM, "私人 FM", SONGS_RADIO, "按口味持续推�?, "", true))
         put(folderJson(ID_DAILY, "每日推荐", SONGS_RADIO, "今日专属歌单", "", true))
         put(folderJson(ID_VIP_REC, "VIP 专属推荐", SONGS_RADIO, "精选推荐流", "", true))
-        put(folderJson(ID_NICHE, "小众宝藏佳作", SONGS_RADIO, "发现好声音", "", true))
+        put(folderJson(ID_NICHE, "小众宝藏佳作", SONGS_RADIO, "发现好声�?, "", true))
     }
 
     suspend fun songPage(folderId: String, folderType: Int, page: Int): Pair<JSONArray, Boolean> {
@@ -292,7 +290,7 @@ object SonifyQQBridge {
         return Pair(out, to < queue.size)
     }
 
-    // ---------- 4. 车机点歌、小爱语音搜歌与冷启动续播 ----------
+    // ---------- 4. 车机点歌、小爱语音搜歌与冷启动续�?----------
 
     fun playFromCarSelection(context: Context, refs: List<String>, tappedIndex: Int): Boolean {
         val tappedRef = refs.getOrNull(tappedIndex).orEmpty()
@@ -337,8 +335,7 @@ object SonifyQQBridge {
         val keyword = rawKeyword.trim()
         if (keyword.isEmpty()) return
         CarWithDisconnectGuard.onUserExplicitPlay()
-        // 若冷启动控制器尚未建连，先暂存，交由 YosBasicApplication 恢复链优先消费，防止被历史队列覆盖
-        val shouldStash = synchronized(pendingVoiceLock) {
+        // 若冷启动控制器尚未建连，先暂存，交由 YosBasicApplication 恢复链优先消费，防止被历史队列覆�?        val shouldStash = synchronized(pendingVoiceLock) {
             if (MediaController.mediaControl == null) {
                 pendingVoiceKeyword = keyword
                 true
@@ -348,7 +345,7 @@ object SonifyQQBridge {
             }
         }
         if (shouldStash) {
-            QQBridgeLog.log("voice", "冷启动暂存语音关键词，待控制器就绪优先起播: $keyword")
+            QQBridgeLog.log("voice", "冷启动暂存语音关键词，待控制器就绪优先起�? $keyword")
             return
         }
         scope.launch { executeVoiceKeyword(context.applicationContext, keyword) }
@@ -367,8 +364,8 @@ object SonifyQQBridge {
 
     private suspend fun executeVoiceKeyword(context: Context, keyword: String) {
         if (!KugouApiService.isLoggedIn()) {
-            QQBridgeLog.log("voice", "未登录跳过点歌 keyword=$keyword")
-            QQBridgeLog.toast("请先在 Sonify 内登录酷狗账号")
+            QQBridgeLog.log("voice", "未登录跳过点�?keyword=$keyword")
+            QQBridgeLog.toast("请先�?Sonify 内登录酷狗账�?)
             return
         }
         ensureControllerReady(context)
@@ -380,25 +377,25 @@ object SonifyQQBridge {
             }
         }
         if (songs.isEmpty()) {
-            QQBridgeLog.log("voice", "搜索无结果 keyword=$keyword")
-            QQBridgeLog.toast("未搜到「$keyword」")
+            QQBridgeLog.log("voice", "搜索无结�?keyword=$keyword")
+            QQBridgeLog.toast("未搜到�?keyword�?)
             return
         }
         val best = pickBestMatch(songs, keyword)
         val queue = songs.map { KugouRepository.toQueueMediaItem(it) }
         val target = queue.firstOrNull { it.mediaId == "kugou-online-${best.hash.lowercase()}" } ?: queue.first()
         MediaController.prepare(music = target, thisMusicList = queue, play = true)
-        QQBridgeLog.log("voice", "语音点歌成功 keyword=$keyword → ${best.name} - ${best.author}")
+        QQBridgeLog.log("voice", "语音点歌成功 keyword=$keyword �?${best.name} - ${best.author}")
     }
 
     fun onPlaybackRestored(context: Context) {
         if (CarWithState.isConnected) {
-            tryAutoResume(context, "冷恢复")
+            tryAutoResume(context, "冷恢�?)
         }
     }
 
     fun onCarWithConnected(context: Context) {
-        tryAutoResume(context, "热连接")
+        tryAutoResume(context, "热连�?)
     }
 
     fun onCarWithDisconnected() {
@@ -438,7 +435,7 @@ object SonifyQQBridge {
         } ?: songs.first()
     }
 
-    // ---------- 5. 语音播控与模式切换 ----------
+    // ---------- 5. 语音播控与模式切�?----------
 
     fun controlPlay(context: Context) {
         CarWithDisconnectGuard.onUserExplicitPlay()
@@ -484,7 +481,7 @@ object SonifyQQBridge {
         else scope.launch(Dispatchers.Main) { block() }
     }
 
-    // ---------- 6. JSON 序列化工具 ----------
+    // ---------- 6. JSON 序列化工�?----------
 
     private fun refIdOf(item: YosMediaItem): String {
         val id = item.mediaId?.takeIf { it.isNotBlank() } ?: item.uri?.toString().orEmpty()
@@ -540,11 +537,8 @@ object SonifyQQBridge {
 }
 
 /**
- * QPlay(castType=2) 铁律：严禁向系统 MediaSessionCompat 调用 setQueue，
- * 否则 CarWith 会清空 QPlay Binder 的播放列表并导致面板点歌失效。
- * 此处仅代理 Media3 内部 MediaSessionCompat.impl 接口，将 setQueue 变成空操作，
- * 不影响 Sonify 自身的 Media3 MediaController 时间线。
- */
+ * QPlay(castType=2) 铁律：严禁向系统 MediaSessionCompat 调用 setQueue�? * 否则 CarWith 会清�?QPlay Binder 的播放列表并导致面板点歌失效�? * 此处仅代�?Media3 内部 MediaSessionCompat.impl 接口，将 setQueue 变成空操作，
+ * 不影�?Sonify 自身�?Media3 MediaController 时间线�? */
 object QPlayLegacyQueueBlocker {
     private fun findField(startClass: Class<*>, fieldName: String): Field? {
         var cur: Class<*>? = startClass
