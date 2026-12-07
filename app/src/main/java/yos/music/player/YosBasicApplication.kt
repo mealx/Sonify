@@ -110,6 +110,7 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         // 内写死了旧包名 yos.music.player.oss → 该目录不可写 → 设备身份每次进程重启
         // 都重新生成 → 酷狗风控返回 errcode:20028"本次请求需要验证"（在线曲目全解析失败）。
         yos.music.player.native.KugouApiService.appFilesDir = filesDir.absolutePath
+        yos.music.player.car.CarWithHooks.initApplication(this)
 
         // 预热全局 Compose 状态 object：object 内的 mutableStateOf 若首次初始化发生在
         // 某次重组（如开屏 AnimatedContent 过渡）内部，该重组被放弃时 snapshot 未 apply，
@@ -319,6 +320,8 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
                     try {
                         if (yos.music.player.code.MediaController.consumePendingExternalAudio(this@YosBasicApplication)) {
                             // 冷启动由外部音频 ACTION_VIEW 拉起：优先起播外部音频，跳过历史队列恢复。
+                        } else if (yos.music.player.car.CarWithHooks.consumePendingVoicePlay(this@YosBasicApplication)) {
+                            // 冷启动由小爱语音点歌拉起：优先起播目标曲，不被历史队列覆盖。
                         } else {
                             val playListData = MusicLibrary.loadPlayList()
                             // 复用上面主线程那次读取的快照；只有那次失败（null）时才回源重读。
@@ -372,6 +375,7 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
                         e.printStackTrace()
                     } finally {
                         yos.music.player.code.PlaybackRestoreGate.markReady()
+                        yos.music.player.car.CarWithHooks.onPlaybackRestored(this@YosBasicApplication)
                     }
                 }
             },

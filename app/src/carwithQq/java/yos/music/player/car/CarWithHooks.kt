@@ -1,0 +1,55 @@
+package yos.music.player.car
+
+import android.content.Context
+import android.os.Bundle
+import androidx.media3.common.Player
+import androidx.media3.session.MediaSession
+
+object CarWithHooks {
+    const val META_PLAY_MODE = "ucar.media.metadata.PLAY_MODE"
+    const val META_COLLECT_STATE = "ucar.media.metadata.COLLECT_STATE"
+
+    fun initApplication(context: Context) {
+        QQBridgeLog.init(context)
+        CarWithState.init(context)
+    }
+
+    fun onMediaSessionCreated(session: MediaSession) {
+        QPlayLegacyQueueBlocker.install(session)
+    }
+
+    fun isConnected(): Boolean = CarWithState.isConnected
+
+    fun isExternalPlayBlocked(): Boolean = CarWithDisconnectGuard.isExternalPlayBlocked()
+
+    fun onUserExplicitPlay() = CarWithDisconnectGuard.onUserExplicitPlay()
+
+    fun onSongChanged() = QQEventBus.pushEvent("API_EVENT_PLAY_SONG_CHANGED")
+
+    fun onQueueChanged() = QQEventBus.pushEvent("API_EVENT_PLAY_LIST_CHANGED")
+
+    /**
+     * 车机歌词页循环键与收藏键读这两个 metadata extras；缺键车机会把按钮画成灰色不可用。
+     * CarWith PLAY_MODE 编码：0=随机, 1=单曲, 2=列表循环。
+     */
+    fun appendCarControlExtras(
+        target: Bundle,
+        favorited: Boolean,
+        shuffle: Boolean,
+        repeatMode: Int
+    ) {
+        val carMode = when {
+            shuffle -> 0L
+            repeatMode == Player.REPEAT_MODE_ONE -> 1L
+            else -> 2L
+        }
+        target.putLong(META_PLAY_MODE, carMode)
+        target.putString(META_COLLECT_STATE, if (favorited) "1" else "0")
+    }
+
+    suspend fun consumePendingVoicePlay(context: Context): Boolean =
+        SonifyQQBridge.consumePendingVoicePlay(context)
+
+    fun onPlaybackRestored(context: Context) =
+        SonifyQQBridge.onPlaybackRestored(context)
+}

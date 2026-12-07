@@ -535,6 +535,7 @@ object MediaController {
         }
         playingMusicList.value = newList
         MusicLibrary.updatePlayList(PlayListV1(mainMusicList, newList))
+        yos.music.player.car.CarWithHooks.onQueueChanged()
     }
 
     /**
@@ -721,6 +722,7 @@ object MediaController {
      * - 歌曲不在当前队列：插入到当前播放曲之后（播完后顺接原队列下一首），先同步快照再跳转起播。
      */
     suspend fun playSingleInQueue(source: YosMediaItem, bypassRoomGuard: Boolean = false) {
+        yos.music.player.car.CarWithHooks.onUserExplicitPlay()
         val item = source.withPlayableUri()
         if (!bypassRoomGuard) {
             val session = ListenTogetherObject.activeSession
@@ -990,6 +992,7 @@ object MediaController {
 
     /** media3 的 MediaController 禁止跨线程访问（verifyApplicationThread 直接抛），统一回主线程。 */
     private fun skipOnMain(fn: String, forward: Boolean) {
+        yos.music.player.car.CarWithHooks.onUserExplicitPlay()
         val session = ListenTogetherObject.activeSession
         if (session != null && !session.closed) {
             if (session.isOwner) {
@@ -1307,6 +1310,9 @@ object MediaController {
                 }
             }
         }
+        if (play) {
+            yos.music.player.car.CarWithHooks.onUserExplicitPlay()
+        }
         println("prepare $music")
         isFmQueue.value = fmQueue
         // 到点恢复/用户手动开播都走这里：记下 play 与起始进度，才能把"为什么没声音"
@@ -1379,6 +1385,7 @@ object MediaController {
                     )
                 )
             }
+            yos.music.player.car.CarWithHooks.onQueueChanged()
 
         } else {
             println("prepare 调用非切列表")
@@ -1798,6 +1805,13 @@ object MediaController {
                 putLong(UCAR_LYRICS_STATUS, 0L)
                 putLong(VMM_SUPPORT_EVENT, 31L)
             }
+            val song = musicPlaying.value
+            yos.music.player.car.CarWithHooks.appendCarControlExtras(
+                target = this,
+                favorited = song?.let { FavoriteRepository.isFavorite(it) } ?: false,
+                shuffle = MediaViewModelObject.shuffleModeEnabled.value,
+                repeatMode = MediaViewModelObject.repeatMode.intValue
+            )
         }
     }
 
@@ -2522,12 +2536,39 @@ class YosPlaybackService : MediaSessionService() {
                 .distinctUntilChanged()
                 .collect { (_, buttons) ->
                     syncCurrentItemUserRating(buttons.first)
-                    if (buttons != lastButtons) {
+                    val changed = buttons != lastButtons
+                    if (changed) {
                         lastButtons = buttons
                         forwardingPlayer?.let { fp -> setCustomButtons(fp) }
                     }
+                    syncCarControlMetadataExtras(forceRebroadcast = changed)
                 }
         }
+    }
+
+    private fun syncCarControlMetadataExtras(forceRebroadcast: Boolean = false) {
+        if (!yos.music.player.BuildConfig.IS_CARWITH_QQ) return
+        val fp = forwardingPlayer ?: return
+        val idx = fp.currentMediaItemIndex
+        if (idx == C.INDEX_UNSET || idx >= fp.mediaItemCount) return
+        val item = fp.currentMediaItem ?: return
+        val song = musicPlaying.value ?: return
+        if (item.mediaId != song.mediaId) return
+
+        val newExtras = Bundle(item.mediaMetadata.extras ?: Bundle.EMPTY)
+        yos.music.player.car.CarWithHooks.appendCarControlExtras(
+            target = newExtras,
+            favorited = FavoriteRepository.isFavorite(song),
+            shuffle = fp.shuffleModeEnabled,
+            repeatMode = fp.repeatMode
+        )
+        // Media3 1.4.0 的 MediaMetadata.equals 对 extras 只比 null 与非 null，需两步触发广播
+        if (forceRebroadcast && item.mediaMetadata.extras != null) {
+            val cleared = item.mediaMetadata.buildUpon().setExtras(null).build()
+            fp.replaceMediaItem(idx, item.buildUpon().setMediaMetadata(cleared).build())
+        }
+        val updated = item.mediaMetadata.buildUpon().setExtras(newExtras).build()
+        fp.replaceMediaItem(idx, item.buildUpon().setMediaMetadata(updated).build())
     }
 
     private fun startWidgetObserver() {
@@ -3035,6 +3076,8 @@ class YosPlaybackService : MediaSessionService() {
                         MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                         .add(SessionCommand(playbackMode, Bundle.EMPTY))
                         .add(SessionCommand(favoriteToggle, Bundle.EMPTY))
+                        .add(SessionCommand("ucar.media.action.PLAY_MODE", Bundle.EMPTY))
+                        .add(SessionCommand("ucar.media.action.COLLECT", Bundle.EMPTY))
                         .build()
 
                 val resultBuilder = MediaSession.ConnectionResult.AcceptedResultBuilder(session)
@@ -3121,6 +3164,32 @@ class YosPlaybackService : MediaSessionService() {
                     // 内部在完成/回滚后再补一次。
                     favoriteToggle -> toggleNotificationFavorite()
 
+                    // CarWith 车机歌词页循环键（Q音通道发当前档，收到直接推进下一档）
+                    "ucar.media.action.PLAY_MODE" -> {
+                        if (p != null) {
+                            applyNotificationMode(
+                                nextNotificationMode(p.shuffleModeEnabled, p.repeatMode),
+                                p
+                            )
+                            forwardingPlayer?.let { setCustomButtons(it) }
+                            syncCarControlMetadataExtras(forceRebroadcast = true)
+                        }
+                    }
+
+                    // CarWith 车机歌词页收藏键（Q音通道发空 Bundle，语义为纯切换）
+                    "ucar.media.action.COLLECT" -> {
+                        val target = args.getString("ucar.media.bundle.COLLECT_STATE")
+                        val song = musicPlaying.value
+                        if (song != null) {
+                            val wantFav = when (target) {
+                                "1" -> true
+                                "0" -> false
+                                else -> !FavoriteRepository.isFavorite(song)
+                            }
+                            applyNotificationFavorite(song, desiredFavorited = wantFav)
+                        }
+                    }
+
                     else -> return super.onCustomCommand(session, controller, customCommand, args)
                 }
                 return Futures.immediateFuture(
@@ -3170,6 +3239,7 @@ class YosPlaybackService : MediaSessionService() {
                 .setShowPlayButtonIfPlaybackIsSuppressed(true)
                 .setCallback(YosMediaSessionCallback())
                 .build()
+        mediaSession?.let { yos.music.player.car.CarWithHooks.onMediaSessionCreated(it) }
         /*
                 val mediaButtonReceiver = ComponentName(this, MediaButtonReceiver::class.java)
                 val mediaButtonIntent = Intent(Intent.ACTION_MEDIA_BUTTON)
@@ -3406,6 +3476,7 @@ class YosPlaybackService : MediaSessionService() {
     private fun makeForwardingPlayer(p: ExoPlayer): ForwardingPlayer =
         object : ForwardingPlayer(p) {
             override fun play() {
+                if (yos.music.player.car.CarWithHooks.isExternalPlayBlocked()) return
                 if (!ListenTogetherPlayerAdapter.isRoomNotifySuppressed()) {
                     val session = ListenTogetherObject.activeSession
                     if (session != null && !session.closed) {
@@ -3716,6 +3787,8 @@ class YosPlaybackService : MediaSessionService() {
                 }
             }
         }
+
+        yos.music.player.car.CarWithHooks.onSongChanged()
 
         // 播放即探测：换曲后立刻把这首歌的档位阶梯问一轮（单调阶梯，通常一个
         // 请求就定完），结论写进能力表。用户打开面板时就能看到哪些档拿不到，

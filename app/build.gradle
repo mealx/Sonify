@@ -39,12 +39,31 @@ android {
 
     }
 
+    flavorDimensions.add("channel")
+    productFlavors {
+        standard {
+            dimension "channel"
+            applicationId "com.sonify.music"
+            buildConfigField "boolean", "IS_CARWITH_QQ", "false"
+        }
+        carwithQq {
+            dimension "channel"
+            applicationId "com.tencent.qqmusic"
+            // CarWith 与手机小爱均校验 versionCode，固定 3000000；versionName 与应用名保持 Sonify
+            versionCode 3000000
+            buildConfigField "boolean", "IS_CARWITH_QQ", "true"
+            proguardFile 'proguard-carwith-qq.pro'
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled true
             zipAlignEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // 仓库不含正式 keystore，默认回落 debug 签名以便直接安装；有自有证书可替换为 release signingConfig
+            signingConfig signingConfigs.debug
         }
     }
 

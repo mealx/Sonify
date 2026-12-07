@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:resizeableActivity="true">
+
+        <!-- 1. 车机准入(UCAR) + 小爱深链(qqmusicactive://) 专用透明空壳
+             不挂 MainActivity，防止车机与语音唤起时把手机 UI 顶到前台或投到车机屏 -->
+        <activity
+            android:name="yos.music.player.car.CarWithEntryActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="com.ucar.intent.action.UCAR" />
+                <category android:name="com.ucar.intent.category.UCAR" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="qqmusicactive" />
+            </intent-filter>
+        </activity>
+
+        <!-- 2. 伪装正版 Q 音入口别名，避免手机小爱显式拉起时报 Activity class does not exist -->
+        <activity-alias
+            android:name="com.tencent.qqmusic.activity.AppStarterActivity"
+            android:exported="true"
+            android:targetActivity="yos.music.player.car.CarWithEntryActivity" />
+        <activity-alias
+            android:name="com.tencent.qqmusic.activity.MainActivity"
+            android:exported="true"
+            android:targetActivity="yos.music.player.car.CarWithEntryActivity" />
+        <activity-alias
+            android:name="com.tencent.qqmusic.third.DispacherActivityForThird"
+            android:exported="true"
+            android:targetActivity="yos.music.player.car.CarWithEntryActivity" />
+
+        <!-- 3. CarWith 媒体页 + 小爱语音共用的 QQ Binder 服务 -->
+        <service
+            android:name="yos.music.player.car.QQApiService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.tencent.qqmusic.third.api.QQMusicApiService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

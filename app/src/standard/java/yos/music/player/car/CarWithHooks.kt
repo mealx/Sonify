@@ -1,0 +1,24 @@
+package yos.music.player.car
+
+import android.content.Context
+import android.os.Bundle
+import androidx.media3.session.MediaSession
+
+object CarWithHooks {
+    fun initApplication(context: Context) = Unit
+    fun onMediaSessionCreated(session: MediaSession) = Unit
+    fun isConnected(): Boolean = false
+    fun isExternalPlayBlocked(): Boolean = false
+    fun onUserExplicitPlay() = Unit
+    fun onSongChanged() = Unit
+    fun onQueueChanged() = Unit
+    fun appendCarControlExtras(
+        target: Bundle,
+        favorited: Boolean,
+        shuffle: Boolean,
+        repeatMode: Int
+    ) = Unit
+
+    suspend fun consumePendingVoicePlay(context: Context): Boolean = false
+    fun onPlaybackRestored(context: Context) = Unit
+}

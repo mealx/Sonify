@@ -1,0 +1,17 @@
+# CarWith Q音伪装通道与 Binder（仅 carwithQq 变体加载）
+-keep class yos.music.player.car.** { *; }
+
+# 屏蔽 Media3 自动向 MediaSessionCompat 推送队列（QPlayLegacyQueueBlocker 反射字段保护）
+-keepclassmembers class androidx.media3.session.MediaSession {
+    androidx.media3.session.MediaSessionImpl impl;
+}
+-keepclassmembers class androidx.media3.session.MediaSessionImpl {
+    androidx.media3.session.MediaSessionLegacyStub sessionLegacyStub;
+}
+-keepclassmembers class androidx.media3.session.MediaSessionLegacyStub {
+    androidx.media3.session.legacy.MediaSessionCompat sessionCompat;
+}
+-keepclassmembers class androidx.media3.session.legacy.MediaSessionCompat {
+    androidx.media3.session.legacy.MediaSessionCompat$MediaSessionImpl impl;
+}
+-keep interface androidx.media3.session.legacy.MediaSessionCompat$MediaSessionImpl { *; }
