@@ -3737,6 +3737,10 @@ class YosPlaybackService : MediaSessionService() {
             // 手机端好看不代表这份有图；这一行日志能直接分辨是发不出去还是车机不用。
             Handler(Looper.getMainLooper()).postDelayed({
                 runCatching {
+                    // 先看播放器里到底有没有字节，再看 legacy 元数据发出去的是什么
+                    yos.music.player.car.CarWithHooks.logArtwork(
+                        yos.music.player.car.CarWithHooks.probePlayerArtwork(mediaSession)
+                    )
                     yos.music.player.car.CarWithHooks.logArtwork(
                         yos.music.player.car.CarWithHooks.probeArtwork(mediaSession)
                     )

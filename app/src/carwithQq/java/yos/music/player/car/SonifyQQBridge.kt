@@ -500,6 +500,7 @@ object SonifyQQBridge {
         val title = resolved.title?.trim().orEmpty()
         if (ref.isEmpty() || title.isEmpty()) return null
         return JSONObject().apply {
+            val cover = carCoverUrl(resolved)
             put("id", ref)
             put("mid", ref)
             put("title", title)
@@ -508,10 +509,18 @@ object SonifyQQBridge {
             put("genre", "")
             put("isAudition", false)
             put("isOrigin", true)
+            // 车机各版本读的键名不统一（Q音自己同一串 JSON 里也并存多套别名），
+            // 这里把封面相关的键全部写成同一个可加载的 http(s) 直链；
+            // CarWith 用 optString 取值，多余键无副作用。
+            put("picUrl", cover)
+            put("coverUrl", cover)
+            put("coverUri", cover)
+            put("albumPic", cover)
             put("singer", JSONObject().apply {
                 put("id", 0L)
                 put("mid", "")
                 put("title", resolved.artists.orEmpty())
+                put("picUrl", cover)
             })
             put("album", JSONObject().apply {
                 put("id", 0L)
@@ -519,9 +528,11 @@ object SonifyQQBridge {
                 put("title", resolved.album.orEmpty())
                 // 车机端只能加载 http(s) 直链：content:// 与裸文件路径一律换成在线匹配封面，
                 // 实在没有就给空串（给死链接 CarWith 会显示灰块/一直转圈）。
-                val cover = carCoverUrl(resolved)
                 put("coverUri", cover)
                 put("coverUrl", cover)
+                put("picUrl", cover)
+                put("cover", cover)
+                put("image", cover)
             })
         }
     }

@@ -16,6 +16,8 @@ object CarWithHooks {
 
     fun onMediaSessionCreated(session: MediaSession) {
         QPlayLegacyQueueBlocker.install(session)
+        // 挂一个系统 MediaController 观察者：它收到 onMetadataChanged 的内容 === 车机读到的内容
+        QQBridgeLog.appContext?.let { SonifySessionProbe.startFrameworkWatcher(it, session) }
     }
 
     fun isConnected(): Boolean = CarWithState.isConnected
@@ -36,6 +38,9 @@ object CarWithHooks {
      * 车机没封面时，这一行能直接区分「我们没发位图」和「我们发了车机不用」。
      */
     fun probeArtwork(session: MediaSession?): String = SonifySessionProbe.describeArtwork(session)
+
+    /** 播放器当前 MediaItem 上到底有没有 artworkData（判断「写了没」）。 */
+    fun probePlayerArtwork(session: MediaSession?): String = SonifySessionProbe.describePlayerArtwork(session)
 
     /**
      * 车机歌词页循环键与收藏键读这两个 metadata extras；缺键车机会把按钮画成灰色不可用。

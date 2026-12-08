@@ -63,6 +63,79 @@ object SonifySessionProbe {
         }.getOrElse { "VIEW probe-failed: ${it.javaClass.simpleName}: ${it.message}" }
     }
 
+    /**
+     * 播放器侧的真实状态：确认「我们确实把封面写进了当前 MediaItem」。
+     * 与 [describeArtwork] 对照，就能判断是「没写进去」还是「写进去了但没发布出去」。
+     */
+    fun describePlayerArtwork(session: MediaSession?): String {
+        if (session == null) return "PLAYER session=null"
+        return runCatching {
+            val item = session.player.currentMediaItem ?: return "PLAYER item=null"
+            val meta = item.mediaMetadata
+            val bytes = meta.artworkData?.size ?: 0
+            val dims = meta.artworkData?.let { data ->
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+                "${opts.outWidth}x${opts.outHeight}"
+            } ?: "-"
+            "PLAYER mediaId=${item.mediaId} artworkData=${bytes}B ${dims} artworkUri=${meta.artworkUri}"
+        }.getOrElse { "PLAYER probe-failed: ${it.javaClass.simpleName}: ${it.message}" }
+    }
+
+    /**
+     * 用 **系统 `android.media.session.MediaController`** 绑到自己的会话上，
+     * 被动接收 `onMetadataChanged`——这和 CarWith / 通知栏 / 锁屏拿到的完全是同一份数据。
+     *
+     * 这是唯一能证明「车机那头到底有没有封面」的探针：
+     *  · 打出 `FW art=320x320` → 会话里有图，车机不显示是它自己的事；
+     *  · 打出 `FW art=null`   → 会话里确实没图，问题在我们发布这一段。
+     */
+    fun startFrameworkWatcher(context: android.content.Context, session: MediaSession?) {
+        if (session == null) return
+        runCatching {
+            val compat = compatOf(session) ?: return
+            val compatToken = invokeNoArg(compat, "getSessionToken") ?: return
+            val fwToken = invokeNoArg(compatToken, "getToken")
+                as? android.media.session.MediaSession.Token ?: return
+
+            val controller = android.media.session.MediaController(context, fwToken)
+            controller.registerCallback(
+                object : android.media.session.MediaController.Callback() {
+                    override fun onMetadataChanged(metadata: android.media.MediaMetadata?) {
+                        QQBridgeLog.log("artwork", "FW ${describeFramework(metadata)}")
+                    }
+
+                    override fun onSessionDestroyed() {
+                        QQBridgeLog.log("artwork", "FW destroyed")
+                    }
+                },
+                android.os.Handler(android.os.Looper.getMainLooper())
+            )
+            QQBridgeLog.log("artwork", "FW watcher attached")
+        }.onFailure {
+            QQBridgeLog.log("artwork", "FW watcher failed: ${it.javaClass.simpleName}: ${it.message}")
+        }
+    }
+
+    private fun describeFramework(metadata: android.media.MediaMetadata?): String {
+        if (metadata == null) return "metadata=null"
+        val keys = metadata.keySet().joinToString(",") { it.substringAfterLast('.') }
+        fun bmp(key: String): String {
+            val value = runCatching { metadata.getBitmap(key) }.getOrNull()
+            return if (value is Bitmap) "${value.width}x${value.height}" else "null"
+        }
+        fun str(key: String): String = runCatching { metadata.getString(key) }.getOrNull().orEmpty()
+        return "art=${bmp(KEY_ALBUM_ART)} art2=${bmp(KEY_ART)} icon=${bmp(KEY_DISPLAY_ICON)} " +
+            "uri=${str(KEY_ALBUM_ART_URI)} uri2=${str(KEY_ART_URI)} keys=[$keys]"
+    }
+
+    private fun compatOf(session: MediaSession?): Any? {
+        if (session == null) return null
+        val impl = findField(session.javaClass, "impl")?.get(session) ?: return null
+        val stub = findField(impl.javaClass, "sessionLegacyStub")?.get(impl) ?: return null
+        return findField(stub.javaClass, "sessionCompat")?.get(stub)
+    }
+
     // ---------- 反射小工具 ----------
 
     private fun findField(startClass: Class<*>, fieldName: String): Field? {

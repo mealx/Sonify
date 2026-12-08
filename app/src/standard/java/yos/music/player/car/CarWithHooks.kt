@@ -14,6 +14,7 @@ object CarWithHooks {
     fun onQueueChanged() = Unit
     fun logArtwork(detail: String) = Unit
     fun probeArtwork(session: MediaSession?): String = ""
+    fun probePlayerArtwork(session: MediaSession?): String = ""
     fun appendCarControlExtras(
         target: Bundle,
         favorited: Boolean,
