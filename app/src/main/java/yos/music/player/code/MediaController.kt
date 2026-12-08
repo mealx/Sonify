@@ -2227,7 +2227,7 @@ object MediaController {
                 musicPlaying.value = updated
                 MediaViewModelObject.bitmap.value = updated.thumb
             }
-            service?.syncSessionArtworkForTrack(mediaId, updated)
+            YosPlaybackService.activeInstance?.syncSessionArtworkForTrack(mediaId, updated)
         }
         val match = yos.music.player.data.repositories.LocalOnlineMatchStore.get(mediaId) ?: return
         CoroutineScope(Dispatchers.IO).launch {
@@ -2318,6 +2318,11 @@ class YosPlaybackService : MediaSessionService() {
      * 不白造作用域。
      */
     private var notificationFavoriteScope: CoroutineScope? = null
+
+    internal companion object {
+        @Volatile
+        var activeInstance: YosPlaybackService? = null
+    }
 
     /** 通知栏按钮的刷新观察（收藏态/随机/循环任一变化即重建自定义按钮）。 */
     private var notificationButtonsJob: Job? = null
@@ -2699,6 +2704,7 @@ class YosPlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         // 音质切换需要读偏好与网络形态：服务创建时注入应用级 Context（幂等）
         yos.music.player.code.MediaController.appContext = applicationContext
         yos.music.player.data.repositories.NetworkObserver.init(applicationContext)
@@ -4147,6 +4153,9 @@ class YosPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         YosDiagnostics.log("SVC_DESTROY")
         YosDiagnostics.attachPlayback(this, null)
         gradeHeartbeatJob?.cancel()
