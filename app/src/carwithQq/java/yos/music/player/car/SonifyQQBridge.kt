@@ -492,28 +492,32 @@ object SonifyQQBridge {
     }
 
     private fun yosItemToQQSongJson(item: YosMediaItem): JSONObject? {
-        val ref = refIdOf(item)
-        val title = item.title?.trim().orEmpty()
+        val resolved = yos.music.player.data.repositories.LocalOnlineMatchStore.applyToItem(
+            item,
+            preferOnlineCover = yos.music.player.data.libraries.SettingsLibrary.LocalPreferOnlineCover
+        )
+        val ref = refIdOf(resolved)
+        val title = resolved.title?.trim().orEmpty()
         if (ref.isEmpty() || title.isEmpty()) return null
         return JSONObject().apply {
             put("id", ref)
             put("mid", ref)
             put("title", title)
             put("type", 0)
-            put("duration", item.duration)
+            put("duration", resolved.duration)
             put("genre", "")
             put("isAudition", false)
             put("isOrigin", true)
             put("singer", JSONObject().apply {
                 put("id", 0L)
                 put("mid", "")
-                put("title", item.artists.orEmpty())
+                put("title", resolved.artists.orEmpty())
             })
             put("album", JSONObject().apply {
                 put("id", 0L)
                 put("mid", "")
-                put("title", item.album.orEmpty())
-                put("coverUri", item.thumb?.toString().orEmpty())
+                put("title", resolved.album.orEmpty())
+                put("coverUri", resolved.thumb?.toString().orEmpty())
             })
         }
     }

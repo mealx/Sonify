@@ -218,12 +218,14 @@ object LocalOnlineMatchStore {
         val localArtist = local.artists.orEmpty().lowercase().trim()
         val localDur = local.duration
 
-        return candidates.maxByOrNull { c ->
+        val scored = candidates.map { c ->
             val name = c.name.lowercase().trim()
             val author = c.author.lowercase().trim()
             var score = 0
+            val titleMatched = localTitle.isNotEmpty() &&
+                (name == localTitle || name.contains(localTitle) || localTitle.contains(name))
             if (localTitle.isNotEmpty() && name == localTitle) score += 80
-            else if (localTitle.isNotEmpty() && (name.contains(localTitle) || localTitle.contains(name))) score += 40
+            else if (titleMatched) score += 40
             if (localArtist.isNotEmpty() && !localArtist.contains("unknown")) {
                 if (author == localArtist) score += 50
                 else if (author.contains(localArtist) || localArtist.contains(author)) score += 25
@@ -238,8 +240,10 @@ object LocalOnlineMatchStore {
             }
             if (name.contains("伴奏") || name.contains("dj") || name.contains("remix")) score -= 35
             if (!c.artworkUrl.isNullOrBlank()) score += 5
-            score
+            Pair(c, score)
         }
+        val best = scored.maxByOrNull { it.second } ?: return null
+        return if (best.second >= 65) best.first else null
     }
 
     /** 一键批量匹配全库本地歌曲（跳过已匹配曲目，带限流与取消支持）。 */

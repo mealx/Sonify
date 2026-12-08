@@ -200,6 +200,13 @@ fun SongAddToPlaylistButton(
     } else false
 
     var page by remember { mutableStateOf(AddToPlaylistPage.Actions) }
+    var showLocalMatchDialog by remember { mutableStateOf(false) }
+    if (showLocalMatchDialog) {
+        LocalOnlineMatchDialog(
+            song = music,
+            onDismiss = { showLocalMatchDialog = false },
+        )
+    }
     val anchor = remember { SongMenuAnchor() }
     var anchorBounds by remember { mutableStateOf(IntRect.Zero) }
     val heightCap = if (menuActive) rememberAddToPlaylistHeightCap(anchorBounds) else 290.dp
@@ -401,6 +408,12 @@ fun SongAddToPlaylistButton(
                                 }
                         }
                     },
+                    onOpenLocalMatch = if (!isOnline) {
+                        {
+                            expanded = false
+                            showLocalMatchDialog = true
+                        }
+                    } else null,
                     onDelete = onDelete?.let { delete ->
                         {
                             expanded = false
@@ -457,6 +470,7 @@ private fun AddToPlaylistPanel(
     onPlay: () -> Unit,
     onPlayNext: () -> Unit,
     onNotInterested: () -> Unit,
+    onOpenLocalMatch: (() -> Unit)? = null,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
@@ -505,6 +519,7 @@ private fun AddToPlaylistPanel(
                 onPlay = onPlay,
                 onPlayNext = onPlayNext,
                 onNotInterested = onNotInterested,
+                onOpenLocalMatch = onOpenLocalMatch,
                 onDelete = onDelete,
                 onDismiss = onDismiss,
             )
@@ -529,6 +544,7 @@ private fun AddToPlaylistPageContent(
     onPlay: () -> Unit,
     onPlayNext: () -> Unit,
     onNotInterested: () -> Unit,
+    onOpenLocalMatch: (() -> Unit)? = null,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
@@ -599,11 +615,24 @@ private fun AddToPlaylistPageContent(
                 selected = false,
                 onClick = onOpenPicker,
                 isFirst = false,
-                isLast = !showNotInterested && onDelete == null,
+                isLast = !showNotInterested && onOpenLocalMatch == null && onDelete == null,
                 showSelectedIcon = false,
                 verticalPadding = SongMenuRowVerticalPadding,
                 leadingIcon = painterResource(R.drawable.ic_song_menu_playlist),
             )
+            if (onOpenLocalMatch != null) {
+                MenuDivider()
+                LiquidDropdownRow(
+                    text = "在线匹配信息",
+                    selected = false,
+                    onClick = onOpenLocalMatch,
+                    isFirst = false,
+                    isLast = !showNotInterested && onDelete == null,
+                    showSelectedIcon = false,
+                    verticalPadding = SongMenuRowVerticalPadding,
+                    leadingIcon = painterResource(R.drawable.ic_song_recognition),
+                )
+            }
             if (showNotInterested) {
                 MenuDivider()
                 LiquidDropdownRow(

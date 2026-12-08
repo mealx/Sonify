@@ -359,23 +359,27 @@ object MusicLibrary {
     }
 
     fun YosMediaItem.toMediaItem(): MediaItem {
+        val effective = yos.music.player.data.repositories.LocalOnlineMatchStore.applyToItem(
+            this,
+            preferOnlineCover = SettingsLibrary.LocalPreferOnlineCover
+        )
         // 纯展示条目（uri=null）也要能进队列：在线歌按 mediaId 补回 kugou:// 占位符，
         // 否则 MediaItem 没有 localConfiguration，播到它必报 FileDataSource ENOENT。
-        val source = withPlayableUri()
+        val source = effective.withPlayableUri()
         return MediaItem.Builder()
             .setUri(source.uri)
             .setMediaId(source.mediaId!!)
             .setMimeType(source.mimeType)
             .setMediaMetadata(
                 MediaMetadata.Builder()
-                    .setTitle(this.title)
-                    .setWriter(this.writer)
-                    .setCompilation(this.compilation)
-                    .setComposer(this.composer)
-                    .setArtist(this.artists)
-                    .setAlbumTitle(this.album)
-                    .setAlbumArtist(this.albumArtists)
-                    .setArtworkUri(this.thumb)
+                    .setTitle(effective.title)
+                    .setWriter(effective.writer)
+                    .setCompilation(effective.compilation)
+                    .setComposer(effective.composer)
+                    .setArtist(effective.artists)
+                    .setAlbumTitle(effective.album)
+                    .setAlbumArtist(effective.albumArtists)
+                    .setArtworkUri(effective.thumb)
                     .setTrackNumber(this.trackNumber)
                     .setDiscNumber(this.discNumber)
                     .setGenre(this.genre)

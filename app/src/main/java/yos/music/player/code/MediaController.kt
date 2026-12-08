@@ -5,7 +5,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import java.io.ByteArrayOutputStream
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -2223,6 +2227,7 @@ object MediaController {
                 musicPlaying.value = updated
                 MediaViewModelObject.bitmap.value = updated.thumb
             }
+            service?.syncSessionArtworkForTrack(mediaId, updated)
         }
         val match = yos.music.player.data.repositories.LocalOnlineMatchStore.get(mediaId) ?: return
         CoroutineScope(Dispatchers.IO).launch {
@@ -3098,6 +3103,106 @@ class YosPlaybackService : MediaSessionService() {
             .setSessionCommand(SessionCommand(SAVE_TO_FAVORITES, Bundle()))
             .build()*/
 
+    /**
+     * 将当前曲目封面解码为 JPEG 字节写回播放器 MediaItem.mediaMetadata.artworkData，
+     * 确保 CarWith 首页卡片与播放页通过 MediaSessionCompat 稳定拿到封面位图。
+     */
+    internal fun syncSessionArtworkForTrack(mediaId: String?, yosItem: YosMediaItem?) {
+        if (mediaId.isNullOrBlank()) return
+        val ctx = yos.music.player.code.MediaController.appContext ?: applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            val effective = yosItem?.let {
+                yos.music.player.data.repositories.LocalOnlineMatchStore.applyToItem(
+                    it,
+                    preferOnlineCover = SettingsLibrary.LocalPreferOnlineCover
+                )
+            }
+            val artUri = effective?.thumb
+                ?: currentPlayer?.currentMediaItem?.mediaMetadata?.artworkUri
+            var jpegBytes: ByteArray? = null
+
+            val uriStr = artUri?.toString().orEmpty()
+            if (uriStr.startsWith("http://") || uriStr.startsWith("https://")) {
+                jpegBytes = runCatching {
+                    val req = ImageRequest.Builder(ctx)
+                        .data(uriStr)
+                        .size(Size(512, 512))
+                        .precision(Precision.INEXACT)
+                        .allowHardware(false)
+                        .build()
+                    val result = ctx.imageLoader.execute(req)
+                    val drawable = result.drawable
+                    if (drawable is android.graphics.drawable.BitmapDrawable) {
+                        bitmapToJpegBytes(drawable.bitmap)
+                    } else null
+                }.getOrNull()
+            }
+
+            if (jpegBytes == null) {
+                val filePath = effective?.uri?.path
+                    ?: currentPlayer?.currentMediaItem?.localConfiguration?.uri?.path
+                if (!filePath.isNullOrBlank() && java.io.File(filePath).exists()) {
+                    jpegBytes = runCatching {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(filePath)
+                            val rawPic = retriever.embeddedPicture
+                            if (rawPic != null && rawPic.isNotEmpty()) {
+                                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                                val bmp = BitmapFactory.decodeByteArray(rawPic, 0, rawPic.size, opts)
+                                if (bmp != null) bitmapToJpegBytes(bmp) else null
+                            } else null
+                        } finally {
+                            runCatching { retriever.release() }
+                        }
+                    }.getOrNull()
+                }
+            }
+
+            if (jpegBytes == null && artUri != null && artUri.scheme != "content") {
+                jpegBytes = runCatching {
+                    ctx.contentResolver.openInputStream(artUri)?.use { stream ->
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                        val bmp = BitmapFactory.decodeStream(stream, null, opts)
+                        if (bmp != null) bitmapToJpegBytes(bmp) else null
+                    }
+                }.getOrNull()
+            }
+
+            if (jpegBytes == null || jpegBytes.isEmpty()) return@launch
+            val finalBytes = jpegBytes
+            withContext(Dispatchers.Main) {
+                val p = currentPlayer ?: return@withContext
+                val idx = p.currentMediaItemIndex
+                val curItem = p.currentMediaItem ?: return@withContext
+                if (curItem.mediaId != mediaId || idx < 0) return@withContext
+                val newMeta = curItem.mediaMetadata.buildUpon()
+                    .setArtworkData(finalBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    .apply { if (artUri != null) setArtworkUri(artUri) }
+                    .build()
+                val updatedItem = curItem.buildUpon().setMediaMetadata(newMeta).build()
+                runCatching { p.replaceMediaItem(idx, updatedItem) }
+            }
+        }
+    }
+
+    private fun bitmapToJpegBytes(bitmap: Bitmap): ByteArray? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        val maxDim = 512
+        val scaled = if (bitmap.width > maxDim || bitmap.height > maxDim) {
+            val ratio = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height)
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * ratio).toInt().coerceAtLeast(1),
+                (bitmap.height * ratio).toInt().coerceAtLeast(1),
+                true
+            )
+        } else bitmap
+        return ByteArrayOutputStream().use { out ->
+            if (scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)) out.toByteArray() else null
+        }
+    }
+
         @Suppress("DEPRECATION")
         class YosMediaSessionCallback : MediaSession.Callback {
             // ——诊断探针：外部 controller（通知栏/语音助手/车机/蓝牙耳机）能直接
@@ -3718,6 +3823,7 @@ class YosPlaybackService : MediaSessionService() {
                 ?: MusicLibrary.songs.firstOrNull { it.mediaId == item.mediaId }
                 ?: item.toYosMediaItem()
             yos.music.player.code.MediaController.onCase(yosItem)
+            syncSessionArtworkForTrack(item.mediaId, yosItem)
             MusicLibrary.recordRecentlyPlayed(yosItem)
             // 缓存元数据索引：切歌时记下 hash→歌名/歌手/封面，供设置页「按歌曲清理缓存」显示歌名。
             // 与 recordRecentlyPlayed 同点位（同为一次 MMKV 写入），独立于「播放历史」开关。
