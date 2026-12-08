@@ -16,6 +16,7 @@ import coil.size.Precision
 import coil.size.Size
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -89,7 +90,12 @@ class SonifyCoverLoader(context: Context) : BitmapLoader {
         throw IllegalStateException("cover load failed: $uri")
     }
 
-    private fun coilLoad(uri: Uri): Bitmap? {
+    /**
+     * Coil 2 的 `ImageLoader.execute()` 是 **suspend** 函数，而 Media3 的 BitmapLoader 接口是
+     * 阻塞式的（legacy stub 直接拿 future），所以这里用 `runBlocking` 把挂起调用桥接进来。
+     * 调用点本来就在 SonifyCoverLoader 自己的线程池上，不会占用主线程。
+     */
+    private fun coilLoad(uri: Uri): Bitmap? = runBlocking {
         val request = ImageRequest.Builder(appContext)
             .data(uri)
             .size(Size(512, 512))
@@ -97,7 +103,7 @@ class SonifyCoverLoader(context: Context) : BitmapLoader {
             .allowHardware(false)
             .build()
         val drawable = appContext.imageLoader.execute(request).drawable
-        return (drawable as? BitmapDrawable)?.bitmap
+        (drawable as? BitmapDrawable)?.bitmap
     }
 
     private fun <T> submit(block: () -> T): ListenableFuture<T> {

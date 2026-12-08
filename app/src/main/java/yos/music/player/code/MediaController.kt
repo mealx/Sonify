@@ -4146,7 +4146,7 @@ class YosPlaybackService : MediaSessionService() {
     }
 
     /** 封面字节解析：thumb（任意 Uri）→ 音频内嵌图（按 Uri，兼容 content://）。 */
-    private fun resolveCoverJpeg(ctx: Context, item: YosMediaItem): ByteArray? {
+    private suspend fun resolveCoverJpeg(ctx: Context, item: YosMediaItem): ByteArray? {
         item.thumb?.let { uri ->
             coverJpegFromUri(ctx, uri)?.let { return it }
             // thumb 也可能是 content:// 旧相册通道，Coil 打不开时再直读一次字节流
@@ -4156,7 +4156,9 @@ class YosPlaybackService : MediaSessionService() {
         return null
     }
 
-    private fun coverJpegFromUri(ctx: Context, uri: Uri): ByteArray? = runCatching {
+    // Coil 2 的 ImageLoader.execute() 是 suspend 函数：这里必须声明成 suspend，由调用方的
+    // Dispatchers.IO 协程承载；写成普通函数会直接编译报错（ILLEGAL_SUSPEND_FUNCTION_CALL）。
+    private suspend fun coverJpegFromUri(ctx: Context, uri: Uri): ByteArray? = runCatching {
         val request = ImageRequest.Builder(ctx)
             .data(uri)
             .size(Size(512, 512))
