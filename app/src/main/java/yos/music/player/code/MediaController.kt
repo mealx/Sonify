@@ -4145,15 +4145,30 @@ class YosPlaybackService : MediaSessionService() {
         }
     }
 
-    /** 封面字节解析：thumb（任意 Uri）→ 音频内嵌图（按 Uri，兼容 content://）。 */
+    /** 封面字节解析：thumb（任意 Uri）→ MediaStore media 级封面 → 音频内嵌图（按 Uri）。 */
     private suspend fun resolveCoverJpeg(ctx: Context, item: YosMediaItem): ByteArray? {
         item.thumb?.let { uri ->
             coverJpegFromUri(ctx, uri)?.let { return it }
             // thumb 也可能是 content:// 旧相册通道，Coil 打不开时再直读一次字节流
             coverJpegFromContentResolver(ctx, uri)?.let { return it }
         }
+        mediaStoreAlbumArtJpeg(ctx, item.uri)?.let { return it }
         embeddedCoverJpeg(ctx, item.uri)?.let { return it }
         return null
+    }
+
+    /**
+     * 本地曲兜底：MediaStore 的 **media 级**封面入口 `.../audio/media/<id>/albumart`。
+     * album 级 `.../audio/albumart/<albumId>` 自 Android 10 起已被移除（取图必失败），
+     * 但 media 级仍然可读（跨进程实测 46 KB ~ 463 KB），且不需要联网。
+     */
+    private fun mediaStoreAlbumArtJpeg(ctx: Context, audioUri: Uri?): ByteArray? {
+        val audio = audioUri?.toString().orEmpty()
+        if (!audio.startsWith("content://media/external/audio/media/")) return null
+        val mediaId = audioUri?.lastPathSegment?.substringBefore('/') ?: return null
+        if (mediaId.toLongOrNull() == null) return null
+        val artUri = Uri.parse("content://media/external/audio/media/$mediaId/albumart")
+        return coverJpegFromContentResolver(ctx, artUri)
     }
 
     // Coil 2 的 ImageLoader.execute() 是 suspend 函数：这里必须声明成 suspend，由调用方的

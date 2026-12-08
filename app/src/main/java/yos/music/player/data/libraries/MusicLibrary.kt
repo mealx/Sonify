@@ -492,6 +492,28 @@ object MusicLibrary {
         }
     }
 
+    /**
+     * 本地曲封面 URI 归一化。
+     *
+     * 扫描器（libphonograph）给的是 **album 级** `content://media/external/audio/albumart/<albumId>`，
+     * 而这条 MediaStore 通道自 Android 10 起已被移除：`openInputStream` 直接抛
+     * FileNotFoundException。表现就是本地歌在手机和车机上**都只有占位盘片**。
+     *
+     * MediaStore 仍保留 **media 级**入口 `content://media/external/audio/media/<mediaId>/albumart`
+     * （跨进程可读，实测 46 KB ~ 463 KB 的封面字节），所以这里把死 URI 换成 media 级；
+     * 音频本身不是 MediaStore 条目（外接盘裸路径等）时原样返回。
+     */
+    private fun normalizeArtworkUri(audioUri: Uri?, artworkUri: Uri?): Uri? {
+        val audio = audioUri?.toString().orEmpty()
+        if (!audio.startsWith("content://media/external/audio/media/")) return artworkUri
+        val artwork = artworkUri?.toString().orEmpty()
+        val artworkIsDead = artwork.isEmpty() || artwork.contains("/audio/albumart")
+        if (!artworkIsDead) return artworkUri
+        val mediaId = audioUri?.lastPathSegment?.substringBefore('/') ?: return artworkUri
+        if (mediaId.isEmpty() || mediaId.toLongOrNull() == null) return artworkUri
+        return Uri.parse("content://media/external/audio/media/$mediaId/albumart")
+    }
+
     private val readerConfiguration = ReaderConfiguration(
         ItemConstructor { uri, mediaId, mimeType, title, writer, compilation,
                           composer, artist, albumTitle, albumArtist, artworkUri,
@@ -517,7 +539,7 @@ object MusicLibrary {
                         .setArtist(artist)
                         .setAlbumTitle(albumTitle)
                         .setAlbumArtist(albumArtist)
-                        .setArtworkUri(artworkUri)
+                        .setArtworkUri(normalizeArtworkUri(uri, artworkUri))
                         .setTrackNumber(trackNumber)
                         .setDiscNumber(discNumber)
                         .setGenre(genre)
