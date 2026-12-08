@@ -130,8 +130,8 @@ object LocalOnlineMatchStore {
     fun buildCleanQuery(item: YosMediaItem): String {
         val rawTitle = item.title.orEmpty()
             .substringBeforeLast('.')
-            .replace(Regex("^\d{1,3}[\.\-_\s]+"), "")
-            .replace(Regex("[\[【(（](?:FLAC|MP3|WAV|Hi-?Res|SQ|HQ|无损|伴奏|Live|现场).*?[\]】)）]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^\\d{1,3}[\\.\\-_\\s]+"), "")
+            .replace(Regex("[\\[【(（](?:FLAC|MP3|WAV|Hi-?Res|SQ|HQ|无损|伴奏|Live|现场).*?[\\]】)）]", RegexOption.IGNORE_CASE), "")
             .trim()
         val rawArtist = item.artists.orEmpty()
             .takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) && !it.equals("Unknown Artist", ignoreCase = true) }
