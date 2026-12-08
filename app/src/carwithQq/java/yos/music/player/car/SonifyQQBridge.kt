@@ -517,9 +517,28 @@ object SonifyQQBridge {
                 put("id", 0L)
                 put("mid", "")
                 put("title", resolved.album.orEmpty())
-                put("coverUri", resolved.thumb?.toString().orEmpty())
+                // 车机端只能加载 http(s) 直链：content:// 与裸文件路径一律换成在线匹配封面，
+                // 实在没有就给空串（给死链接 CarWith 会显示灰块/一直转圈）。
+                val cover = carCoverUrl(resolved)
+                put("coverUri", cover)
+                put("coverUrl", cover)
             })
         }
+    }
+
+    /**
+     * 车机可用的封面直链。本地曲的 thumb 通常是 `content://media/external/audio/albumart/...`
+     * 或 `MediaItem.artworkUri` 里的裸文件路径，车机（另一个进程/设备）读不到，
+     * 所以优先取在线匹配记录里的 https 封面。
+     */
+    private fun carCoverUrl(item: YosMediaItem): String {
+        val direct = item.thumb?.toString().orEmpty()
+        if (direct.startsWith("http://") || direct.startsWith("https://")) return direct
+        val matched = yos.music.player.data.repositories.LocalOnlineMatchStore
+            .get(yos.music.player.data.repositories.LocalOnlineMatchStore.keyOf(item))
+            ?.coverUrl
+            .orEmpty()
+        return if (matched.startsWith("http")) matched else ""
     }
 
     private fun folderJson(

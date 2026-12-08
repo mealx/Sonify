@@ -28,6 +28,9 @@ object CarWithHooks {
 
     fun onQueueChanged() = QQEventBus.pushEvent("API_EVENT_PLAY_LIST_CHANGED")
 
+    /** 封面链路诊断：写进 qq_bridge.log 的 `artwork` 行，车机没封面时先看这里。 */
+    fun logArtwork(detail: String) = QQBridgeLog.log("artwork", detail)
+
     /**
      * 车机歌词页循环键与收藏键读这两个 metadata extras；缺键车机会把按钮画成灰色不可用。
      * CarWith PLAY_MODE 编码：0=随机, 1=单曲, 2=列表循环。

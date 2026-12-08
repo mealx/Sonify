@@ -12,6 +12,7 @@ object CarWithHooks {
     fun onUserExplicitPlay() = Unit
     fun onSongChanged() = Unit
     fun onQueueChanged() = Unit
+    fun logArtwork(detail: String) = Unit
     fun appendCarControlExtras(
         target: Bundle,
         favorited: Boolean,

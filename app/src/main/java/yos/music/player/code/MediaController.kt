@@ -3283,6 +3283,10 @@ class YosPlaybackService : MediaSessionService() {
                     )
                 )
                 .setShowPlayButtonIfPlaybackIsSuppressed(true)
+                // 自定义封面加载器：Media3 默认的 DataSourceBitmapLoader 解不开
+                // content://media/external/audio/albumart/... 与裸文件路径，导致下发给车机的
+                // MediaMetadataCompat 里始终没有 METADATA_KEY_ALBUM_ART 位图（车机空白封面）。
+                .setBitmapLoader(SonifyCoverLoader(this))
                 .setCallback(YosMediaSessionCallback())
                 .build()
         mediaSession?.let { yos.music.player.car.CarWithHooks.onMediaSessionCreated(it) }
@@ -4050,92 +4054,164 @@ class YosPlaybackService : MediaSessionService() {
         }
     }
 
+    /** 最近一次成功写回的封面指纹（mediaId + 字节 hash），避免同曲重复 replaceMediaItem。 */
+    private var lastArtworkKey: String? = null
+
+    /** 封面同步任务句柄：切歌过快时只保留最后一次，避免旧曲的字节盖到新曲上。 */
+    private var artworkJob: Job? = null
+
     /**
-     * 将当前曲目封面解码为 JPEG 字节写回播放器 MediaItem.mediaMetadata.artworkData，
-     * 确保 CarWith 首页卡片与播放页通过 MediaSessionCompat 稳定拿到封面位图。
+     * 把当前曲目封面解成 ≤320px 的 JPEG 写回播放器 MediaItem.mediaMetadata.artworkData，
+     * 让 MediaSession 下发给 legacy 控制器（CarWith 首页卡片 / 车机播放页 / 通知栏）时
+     * 稳定拿到 `METADATA_KEY_ALBUM_ART` 位图。
+     *
+     * 与 v7 旧实现的三处关键差异（旧实现「改完没效果」的直接原因）：
+     *
+     *  1. **封面源覆盖 content:// 与裸路径**。本地曲的 `thumb` 是
+     *     `content://media/external/audio/albumart/<id>` 或 `/data/user/0/<pkg>/files/<id>.jpg`
+     *     （`Uri.parse` 后 scheme 为 null）。旧代码只处理 http(s)，随后用
+     *     `uri.path` 当文件路径做 `File.exists()`（content:// 音频的 path 是
+     *     `/external/audio/media/123`，永远不存在），最后那段 `scheme != "content"`
+     *     又主动排除了 content:// —— 三条分支对本地曲全部为假，于是 **一个字节都拿不到**，
+     *     `artworkData` 根本没写进 MediaItem，车机自然还是空封面。
+     *  2. **内嵌封面改按 Uri 读**。`MediaMetadataRetriever.setDataSource(context, uri)`
+     *     才能读 `content://media/external/audio/media/<id>`，旧代码传的是假路径。
+     *  3. **尺寸 512 → 320**。512×512 的 ARGB 位图正好 1 MB，MediaSessionCompat 把元数据
+     *     经 Binder 发给车机时极易撞 1 MB 事务上限，整包元数据被丢（表现为「标题有、封面没」）。
      */
     internal fun syncSessionArtworkForTrack(mediaId: String?, yosItem: YosMediaItem?) {
         if (mediaId.isNullOrBlank()) return
         val ctx = yos.music.player.code.MediaController.appContext ?: applicationContext
-        CoroutineScope(Dispatchers.IO).launch {
-            val effective = yosItem?.let {
-                yos.music.player.data.repositories.LocalOnlineMatchStore.applyToItem(
-                    it,
-                    preferOnlineCover = SettingsLibrary.LocalPreferOnlineCover
-                )
-            }
-            val artUri = effective?.thumb
-                ?: currentPlayer?.currentMediaItem?.mediaMetadata?.artworkUri
-            var jpegBytes: ByteArray? = null
+        artworkJob?.cancel()
+        artworkJob = CoroutineScope(Dispatchers.IO).launch {
+            val raw = yosItem ?: return@launch
+            var effective = yos.music.player.data.repositories.LocalOnlineMatchStore.applyToItem(
+                raw,
+                preferOnlineCover = SettingsLibrary.LocalPreferOnlineCover
+            )
 
-            val uriStr = artUri?.toString().orEmpty()
-            if (uriStr.startsWith("http://") || uriStr.startsWith("https://")) {
-                jpegBytes = runCatching {
-                    val req = ImageRequest.Builder(ctx)
-                        .data(uriStr)
-                        .size(Size(512, 512))
-                        .precision(Precision.INEXACT)
-                        .allowHardware(false)
-                        .build()
-                    val result = ctx.imageLoader.execute(req)
-                    val drawable = result.drawable
-                    if (drawable is android.graphics.drawable.BitmapDrawable) {
-                        bitmapToJpegBytes(drawable.bitmap)
-                    } else null
+            var source = "local"
+            var jpeg = resolveCoverJpeg(ctx, effective)
+
+            // 本地曲既无可用封面、也无在线匹配记录：补一次在线匹配（受用户开关控制）
+            if (jpeg == null &&
+                !effective.mediaId.orEmpty().startsWith("kugou-online-") &&
+                SettingsLibrary.LocalOnlineAutoMatch
+            ) {
+                val matched = runCatching {
+                    yos.music.player.data.repositories.LocalOnlineMatchStore.matchSongAuto(ctx, effective)
                 }.getOrNull()
-            }
-
-            if (jpegBytes == null) {
-                val filePath = effective?.uri?.path
-                    ?: currentPlayer?.currentMediaItem?.localConfiguration?.uri?.path
-                if (!filePath.isNullOrBlank() && java.io.File(filePath).exists()) {
-                    jpegBytes = runCatching {
-                        val retriever = MediaMetadataRetriever()
-                        try {
-                            retriever.setDataSource(filePath)
-                            val rawPic = retriever.embeddedPicture
-                            if (rawPic != null && rawPic.isNotEmpty()) {
-                                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                                val bmp = BitmapFactory.decodeByteArray(rawPic, 0, rawPic.size, opts)
-                                if (bmp != null) bitmapToJpegBytes(bmp) else null
-                            } else null
-                        } finally {
-                            runCatching { retriever.release() }
-                        }
-                    }.getOrNull()
+                if (matched != null) {
+                    effective = yos.music.player.data.repositories.LocalOnlineMatchStore.applyToItem(
+                        raw,
+                        preferOnlineCover = true
+                    )
+                    jpeg = resolveCoverJpeg(ctx, effective)
+                    source = "match"
                 }
             }
 
-            if (jpegBytes == null && artUri != null && artUri.scheme != "content") {
-                jpegBytes = runCatching {
-                    ctx.contentResolver.openInputStream(artUri)?.use { stream ->
-                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                        val bmp = BitmapFactory.decodeStream(stream, null, opts)
-                        if (bmp != null) bitmapToJpegBytes(bmp) else null
-                    }
-                }.getOrNull()
+            if (jpeg == null) {
+                yos.music.player.car.CarWithHooks.logArtwork(
+                    "MISS $mediaId thumb=${effective.thumb} uri=${effective.uri}"
+                )
+                return@launch
             }
 
-            if (jpegBytes == null || jpegBytes.isEmpty()) return@launch
-            val finalBytes = jpegBytes
+            val finalBytes = jpeg
+            val key = "$mediaId:${finalBytes.size}:${finalBytes.contentHashCode()}"
+            if (key == lastArtworkKey) return@launch
+            val coverUri = effective.thumb
+
             withContext(Dispatchers.Main) {
                 val p = currentPlayer ?: return@withContext
                 val idx = p.currentMediaItemIndex
                 val curItem = p.currentMediaItem ?: return@withContext
                 if (curItem.mediaId != mediaId || idx < 0) return@withContext
+                if (curItem.mediaMetadata.artworkData?.contentEquals(finalBytes) == true) {
+                    return@withContext
+                }
                 val newMeta = curItem.mediaMetadata.buildUpon()
                     .setArtworkData(finalBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                    .apply { if (artUri != null) setArtworkUri(artUri) }
+                    .apply { if (coverUri != null) setArtworkUri(coverUri) }
                     .build()
                 val updatedItem = curItem.buildUpon().setMediaMetadata(newMeta).build()
-                runCatching { p.replaceMediaItem(idx, updatedItem) }
+                val ok = runCatching { p.replaceMediaItem(idx, updatedItem) }.isSuccess
+                if (ok) lastArtworkKey = key
+                yos.music.player.car.CarWithHooks.logArtwork(
+                    "SET $mediaId src=$source bytes=${finalBytes.size} uri=$coverUri ok=$ok"
+                )
             }
         }
     }
 
-    private fun bitmapToJpegBytes(bitmap: Bitmap): ByteArray? {
+    /** 封面字节解析：thumb（任意 Uri）→ 音频内嵌图（按 Uri，兼容 content://）。 */
+    private fun resolveCoverJpeg(ctx: Context, item: YosMediaItem): ByteArray? {
+        item.thumb?.let { uri ->
+            coverJpegFromUri(ctx, uri)?.let { return it }
+            // thumb 也可能是 content:// 旧相册通道，Coil 打不开时再直读一次字节流
+            coverJpegFromContentResolver(ctx, uri)?.let { return it }
+        }
+        embeddedCoverJpeg(ctx, item.uri)?.let { return it }
+        return null
+    }
+
+    private fun coverJpegFromUri(ctx: Context, uri: Uri): ByteArray? = runCatching {
+        val request = ImageRequest.Builder(ctx)
+            .data(uri)
+            .size(Size(512, 512))
+            .precision(Precision.INEXACT)
+            .allowHardware(false)
+            .build()
+        val drawable = ctx.imageLoader.execute(request).drawable
+        if (drawable is android.graphics.drawable.BitmapDrawable) {
+            coverBitmapToJpeg(drawable.bitmap)
+        } else {
+            null
+        }
+    }.getOrNull()
+
+    private fun coverJpegFromContentResolver(ctx: Context, uri: Uri): ByteArray? {
+        if (uri.scheme != "content") return null
+        return runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream)?.let { coverBitmapToJpeg(it) }
+            }
+        }.getOrNull()
+    }
+
+    private fun embeddedCoverJpeg(ctx: Context, uri: Uri?): ByteArray? {
+        if (uri == null) return null
+        val scheme = uri.scheme
+        if (scheme == "http" || scheme == "https") return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            val dataSourceSet = runCatching { retriever.setDataSource(ctx, uri) }.isSuccess
+            if (!dataSourceSet) {
+                val path = uri.path ?: uri.toString()
+                if (!java.io.File(path).exists()) return null
+                retriever.setDataSource(path)
+            }
+            val rawPic = retriever.embeddedPicture
+            if (rawPic == null || rawPic.isEmpty()) {
+                null
+            } else {
+                BitmapFactory.decodeByteArray(rawPic, 0, rawPic.size)?.let { coverBitmapToJpeg(it) }
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /**
+     * 压成 ≤320px 的 JPEG。
+     * 320² 的 ARGB 位图约 400 KB，离 Binder 1 MB 事务上限还有足够余量；JPEG 本身通常 < 40 KB。
+     */
+    private fun coverBitmapToJpeg(bitmap: Bitmap): ByteArray? {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
-        val maxDim = 512
+        val maxDim = 320
         val scaled = if (bitmap.width > maxDim || bitmap.height > maxDim) {
             val ratio = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height)
             Bitmap.createScaledBitmap(
@@ -4146,7 +4222,7 @@ class YosPlaybackService : MediaSessionService() {
             )
         } else bitmap
         return ByteArrayOutputStream().use { out ->
-            if (scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)) out.toByteArray() else null
+            if (scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)) out.toByteArray() else null
         }
     }
 
