@@ -3732,6 +3732,16 @@ class YosPlaybackService : MediaSessionService() {
                 ?: item.toYosMediaItem()
             yos.music.player.code.MediaController.onCase(yosItem)
             syncSessionArtworkForTrack(item.mediaId, yosItem)
+            // 诊断：1.2s 后把「实际下发给车机的 legacy 元数据」读回来。
+            // 车机端只认 MediaSessionCompat 那份（ALBUM_ART 位图 / ALBUM_ART_URI），
+            // 手机端好看不代表这份有图；这一行日志能直接分辨是发不出去还是车机不用。
+            Handler(Looper.getMainLooper()).postDelayed({
+                runCatching {
+                    yos.music.player.car.CarWithHooks.logArtwork(
+                        yos.music.player.car.CarWithHooks.probeArtwork(mediaSession)
+                    )
+                }
+            }, 1_200L)
             MusicLibrary.recordRecentlyPlayed(yosItem)
             // 缓存元数据索引：切歌时记下 hash→歌名/歌手/封面，供设置页「按歌曲清理缓存」显示歌名。
             // 与 recordRecentlyPlayed 同点位（同为一次 MMKV 写入），独立于「播放历史」开关。

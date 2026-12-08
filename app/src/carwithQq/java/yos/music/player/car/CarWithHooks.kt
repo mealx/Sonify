@@ -32,6 +32,12 @@ object CarWithHooks {
     fun logArtwork(detail: String) = QQBridgeLog.log("artwork", detail)
 
     /**
+     * 把**实际下发给车机的 legacy 元数据**读回来打日志（是否带 ALBUM_ART 位图、尺寸、artworkUri）。
+     * 车机没封面时，这一行能直接区分「我们没发位图」和「我们发了车机不用」。
+     */
+    fun probeArtwork(session: MediaSession?): String = SonifySessionProbe.describeArtwork(session)
+
+    /**
      * 车机歌词页循环键与收藏键读这两个 metadata extras；缺键车机会把按钮画成灰色不可用。
      * CarWith PLAY_MODE 编码：0=随机, 1=单曲, 2=列表循环。
      */
