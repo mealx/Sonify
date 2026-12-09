@@ -545,10 +545,20 @@ object SonifyQQBridge {
      * 回环没命中时退回匹配记录/原始 thumb 里的 http(s) 地址。
      */
     private fun carCoverUrl(item: YosMediaItem): String {
+        val mode = yos.music.player.BuildConfig.COVER_MODE
         val mediaKey = item.mediaId ?: item.uri?.toString().orEmpty()
-        yos.music.player.code.cover.LocalCoverServer
+        val loopback = yos.music.player.code.cover.LocalCoverServer
             .urlFor(yos.music.player.code.cover.LocalCoverServer.keyFor(mediaKey))
-            ?.let { return it }
+
+        // 策略 b：固定地址 + 长缓存，规避「URL 一变它按旧地址取失败」
+        if (mode == "b") {
+            yos.music.player.code.cover.LocalCoverServer.currentUrl()?.let { return it }
+        }
+        // 策略 c：先给 file://（车机只认文件时用），没有再退回回环 http
+        if (mode == "c") {
+            yos.music.player.code.cover.LocalCoverServer.latestFileUri?.let { return it }
+        }
+        loopback?.let { return it }
 
         val direct = item.thumb?.toString().orEmpty()
         if (direct.startsWith("http://") || direct.startsWith("https://")) return direct

@@ -4145,20 +4145,48 @@ class YosPlaybackService : MediaSessionService() {
             }
 
             val finalBytes = jpeg
-            // 回环 http 通道：车机侧只认 http 图（同类适配实测），把这张 JPEG 用
-            // http://127.0.0.1:<port>/cover/<key>.jpg 暴露出去，供 QPlay JSON 引用。
-            val coverKey = yos.music.player.code.cover.LocalCoverServer.keyFor(mediaId)
-            val loopbackUrl = yos.music.player.code.cover.LocalCoverServer.publish(coverKey, finalBytes)
-            yos.music.player.car.CarWithHooks.logArtwork(
-                "HTTP $mediaId -> ${loopbackUrl ?: "null"} bytes=${finalBytes.size}"
-            )
-            // 回环地址就绪后主动推一次切歌事件，让车机重新拉 getCurrentSong 拿到新 URL
-            // （否则它可能已经按上一轮的 https 地址取图失败并记住这次失败）。
-            if (loopbackUrl != null) {
-                runCatching { yos.music.player.car.CarWithHooks.onSongChanged() }
-            }
             val key = "$mediaId:${finalBytes.size}:${finalBytes.contentHashCode()}"
-            if (key == lastArtworkKey) return@launch
+
+            // ⚠️ 时序修复：只有「这一首仍是当前曲」才发布回环地址并推事件。
+            // 实车表现「封面闪一下就没」的根因之一：先后两次 handleTrackSwitched 交错，
+            // 上一首也照样 publish + 推 PLAY_SONG_CHANGED，车机按上一首的 JSON 重渲染，
+            // 刚画出来的封面立刻被替换成占位。
+            val isCurrent = withContext(Dispatchers.Main) {
+                currentPlayer?.currentMediaItem?.mediaId == mediaId
+            }
+            if (!isCurrent) {
+                yos.music.player.car.CarWithHooks.logArtwork("SKIP $mediaId not-current")
+                return@launch
+            }
+
+            // 同一首同一份字节不重复发布/推事件（重复事件 = 车机重复重渲染）
+            if (key != lastArtworkKey) {
+                val coverKey = yos.music.player.code.cover.LocalCoverServer.keyFor(mediaId)
+                val loopbackUrl = yos.music.player.code.cover.LocalCoverServer.publish(coverKey, finalBytes)
+
+                // 策略 c：额外把这张图落一份到外部私有目录，给车机一个 file:// 备选
+                if (yos.music.player.BuildConfig.COVER_MODE == "c") {
+                    runCatching {
+                        val dir = ctx.getExternalFilesDir("cover")
+                        if (dir != null) {
+                            dir.mkdirs()
+                            val f = java.io.File(dir, "current.jpg")
+                            f.writeBytes(finalBytes)
+                            yos.music.player.code.cover.LocalCoverServer
+                                .publishFile(android.net.Uri.fromFile(f).toString())
+                        }
+                    }
+                }
+
+                yos.music.player.car.CarWithHooks.logArtwork(
+                    "HTTP $mediaId mode=${yos.music.player.BuildConfig.COVER_MODE} " +
+                        "-> ${loopbackUrl ?: "null"} bytes=${finalBytes.size}"
+                )
+                // 地址就绪后主动推一次切歌事件，逼车机重拉 getCurrentSong 拿到新 URL
+                if (loopbackUrl != null) {
+                    runCatching { yos.music.player.car.CarWithHooks.onSongChanged() }
+                }
+            }
             val coverUri = effective.thumb
 
             withContext(Dispatchers.Main) {

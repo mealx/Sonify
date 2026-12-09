@@ -4,6 +4,11 @@ on:
   push:
     branches: [ feat/carwith-qq ]
   workflow_dispatch:
+    inputs:
+      cover_mode:
+        description: '封面投递策略 a|b|c'
+        required: false
+        default: 'a'
 
 jobs:
   build:
@@ -37,6 +42,7 @@ jobs:
           GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=1024m"
         run: |
           ./gradlew :app:assembleCarwithQqRelease --no-daemon \
+            -PcoverMode=${{ github.event.inputs.cover_mode || 'a' }} \
             -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1024m" \
             -Porg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
             --max-workers=2

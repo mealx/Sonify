@@ -12,6 +12,12 @@ android {
         applicationId "com.sonify.music"
         minSdk 23
         targetSdk 34
+        // 车机封面投递策略（-PcoverMode=a|b|c）：
+        //   a = 回环 http 按曲目 key（默认，时序已修）
+        //   b = 固定 /cover/current.jpg + 长缓存（规避"URL 变化导致按旧地址取失败"）
+        //   c = 额外落一份 file:// 到外部私有目录（规避"只认 file"）
+        def coverMode = (project.findProperty("coverMode") ?: "a").toString()
+        buildConfigField "String", "COVER_MODE", "\"$coverMode\""
         // 版本号单一来源在根目录 gradle.properties（APP_VERSION_*），在此读取
         versionCode APP_VERSION_CODE.toInteger()
         versionName APP_VERSION_NAME

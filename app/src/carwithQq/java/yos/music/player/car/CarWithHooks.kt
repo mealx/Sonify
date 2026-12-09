@@ -9,9 +9,13 @@ object CarWithHooks {
     const val META_PLAY_MODE = "ucar.media.metadata.PLAY_MODE"
     const val META_COLLECT_STATE = "ucar.media.metadata.COLLECT_STATE"
 
+    @Volatile
+    private var lastSongChangedAt = 0L
+
     fun initApplication(context: Context) {
         QQBridgeLog.init(context)
         CarWithState.init(context)
+        QQBridgeLog.log("artwork", "MODE ${yos.music.player.BuildConfig.COVER_MODE}")
     }
 
     fun onMediaSessionCreated(session: MediaSession) {
@@ -26,7 +30,14 @@ object CarWithHooks {
 
     fun onUserExplicitPlay() = CarWithDisconnectGuard.onUserExplicitPlay()
 
-    fun onSongChanged() = QQEventBus.pushEvent("API_EVENT_PLAY_SONG_CHANGED")
+    fun onSongChanged() {
+        // 去重：一次切歌里 artwork 与 Media3 各推一次，重复事件会让车机重复重渲染，
+        // 而重渲染正是「封面闪一下就变回占位」的触发点。
+        val now = System.currentTimeMillis()
+        if (now - lastSongChangedAt < 900L) return
+        lastSongChangedAt = now
+        QQEventBus.pushEvent("API_EVENT_PLAY_SONG_CHANGED")
+    }
 
     fun onQueueChanged() = QQEventBus.pushEvent("API_EVENT_PLAY_LIST_CHANGED")
 

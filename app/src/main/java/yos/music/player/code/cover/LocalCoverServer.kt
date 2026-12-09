@@ -73,6 +73,23 @@ object LocalCoverServer {
         return "http://127.0.0.1:$p/cover/$key.jpg"
     }
 
+    /** 永远指向最新一张封面的稳定地址（策略 b 用）。 */
+    fun currentUrl(): String? {
+        val p = port
+        val hasLatest = synchronized(covers) { latestKey != null }
+        if (!hasLatest || p <= 0) return null
+        return "http://127.0.0.1:$p/cover/current.jpg"
+    }
+
+    /** 策略 c 用：最近一次落盘的 file:// 地址。 */
+    @Volatile
+    var latestFileUri: String? = null
+        private set
+
+    fun publishFile(uri: String?) {
+        latestFileUri = uri
+    }
+
     @Synchronized
     private fun ensureStarted() {
         if (started) return
