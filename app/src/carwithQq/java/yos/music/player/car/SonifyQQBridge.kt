@@ -538,11 +538,18 @@ object SonifyQQBridge {
     }
 
     /**
-     * 车机可用的封面直链。本地曲的 thumb 通常是 `content://media/external/audio/albumart/...`
-     * 或 `MediaItem.artworkUri` 里的裸文件路径，车机（另一个进程/设备）读不到，
-     * 所以优先取在线匹配记录里的 https 封面。
+     * 车机可用的封面直链。
+     *
+     * 首选**本机回环 http**（`http://127.0.0.1:<port>/cover/<key>.jpg`）：车机侧的媒体图只按
+     * http 拉（同类适配项目实测），https CDN 直链在实车上拿不到图。
+     * 回环没命中时退回匹配记录/原始 thumb 里的 http(s) 地址。
      */
     private fun carCoverUrl(item: YosMediaItem): String {
+        val mediaKey = item.mediaId ?: item.uri?.toString().orEmpty()
+        yos.music.player.code.cover.LocalCoverServer
+            .urlFor(yos.music.player.code.cover.LocalCoverServer.keyFor(mediaKey))
+            ?.let { return it }
+
         val direct = item.thumb?.toString().orEmpty()
         if (direct.startsWith("http://") || direct.startsWith("https://")) return direct
         val matched = yos.music.player.data.repositories.LocalOnlineMatchStore

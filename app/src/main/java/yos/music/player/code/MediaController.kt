@@ -4145,6 +4145,18 @@ class YosPlaybackService : MediaSessionService() {
             }
 
             val finalBytes = jpeg
+            // 回环 http 通道：车机侧只认 http 图（同类适配实测），把这张 JPEG 用
+            // http://127.0.0.1:<port>/cover/<key>.jpg 暴露出去，供 QPlay JSON 引用。
+            val coverKey = yos.music.player.code.cover.LocalCoverServer.keyFor(mediaId)
+            val loopbackUrl = yos.music.player.code.cover.LocalCoverServer.publish(coverKey, finalBytes)
+            yos.music.player.car.CarWithHooks.logArtwork(
+                "HTTP $mediaId -> ${loopbackUrl ?: "null"} bytes=${finalBytes.size}"
+            )
+            // 回环地址就绪后主动推一次切歌事件，让车机重新拉 getCurrentSong 拿到新 URL
+            // （否则它可能已经按上一轮的 https 地址取图失败并记住这次失败）。
+            if (loopbackUrl != null) {
+                runCatching { yos.music.player.car.CarWithHooks.onSongChanged() }
+            }
             val key = "$mediaId:${finalBytes.size}:${finalBytes.contentHashCode()}"
             if (key == lastArtworkKey) return@launch
             val coverUri = effective.thumb
