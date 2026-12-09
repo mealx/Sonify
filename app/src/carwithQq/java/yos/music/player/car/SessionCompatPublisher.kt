@@ -2,8 +2,13 @@ package yos.music.player.car
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.support.v4.media.MediaMetadataCompat
-import android.support.v4.media.session.MediaSessionCompat
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+// Media3 1.4.0 自带一份 vendored 的 legacy 兼容层（不是 androidx.media 的
+// android.support.v4.*）。会话里那个 sessionCompat 字段就是这个类型，
+// cast 成别的包会直接 ClassCastException —— 上一版就是栽在这里。
+import androidx.media3.session.legacy.MediaMetadataCompat
+import androidx.media3.session.legacy.MediaSessionCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.session.MediaSession
 import java.lang.reflect.Field
@@ -24,6 +29,7 @@ import java.lang.reflect.Field
  * 位图（320px，ARGB ≈ 400 KB，Binder 安全）走 `METADATA_KEY_ALBUM_ART` / `ART` /
  * `DISPLAY_ICON`，同时把 https 封面填进 `*_URI`——两条路都留，车机认哪条都能出图。
  */
+@OptIn(UnstableApi::class)
 object SessionCompatPublisher {
 
     private const val KEY_ALBUM_ART = MediaMetadataCompat.METADATA_KEY_ALBUM_ART
@@ -80,9 +86,12 @@ object SessionCompatPublisher {
             builder.putString(KEY_DISPLAY_ICON_URI, coverUrl)
         }
 
+        val sessionCompat = compat as? MediaSessionCompat
+            ?: return "PUBLISH compatType=${compat.javaClass.name}"
+
         return runCatching {
-            (compat as MediaSessionCompat).setMetadata(builder.build())
-            compat.setActive(true)
+            sessionCompat.setMetadata(builder.build())
+            sessionCompat.setActive(true)
             "PUBLISH ok title=$title bitmap=$bitmapDesc uri=${coverUrl.orEmpty()}"
         }.getOrElse { "PUBLISH failed: ${it.javaClass.simpleName}: ${it.message}" }
     }
