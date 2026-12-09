@@ -84,6 +84,11 @@ class QQApiBinder(private val context: Context) : Binder() {
             "hi" -> Bundle().apply { putInt(KEY_CODE, CODE_OK) }
             "getCurrentSong" -> {
                 val song = SonifyQQBridge.currentSongJson()
+                // 车机每次轮询都记一行：id + 我们实际给出的封面地址（排查"图闪一下就没"）
+                QQBridgeLog.log(
+                    "artwork",
+                    "JSON id=${song?.optString("id")} cover=${song?.optJSONObject("album")?.optString("coverUri")}"
+                )
                 if (song == null) errorCode(ERR_UNKNOWN) else ok(song.toString())
             }
             "getPlayList" -> {
