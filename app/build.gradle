@@ -183,6 +183,8 @@ dependencies {
 
     def media3_version = "1.4.0"
     implementation "androidx.media3:media3-session:$media3_version"
+    // legacy MediaSessionCompat：CarWith 读的就是这一层。media3 只以 runtime 传递，编译期要显式声明。
+    implementation "androidx.media:media:1.7.0"
     implementation "androidx.media3:media3-exoplayer:$media3_version"
     implementation "androidx.media3:media3-exoplayer-dash:$media3_version"
     implementation "androidx.media3:media3-datasource:$media3_version"

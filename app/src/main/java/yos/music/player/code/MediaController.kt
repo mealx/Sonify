@@ -4129,6 +4129,18 @@ class YosPlaybackService : MediaSessionService() {
                 yos.music.player.car.CarWithHooks.logArtwork(
                     "MISS $mediaId thumb=${effective.thumb} uri=${effective.uri}"
                 )
+                // 没有封面也必须把标题/歌手发进会话：车机卡片的信息面全来自这份元数据
+                withContext(Dispatchers.Main) {
+                    runCatching {
+                        yos.music.player.car.CarWithHooks.publishCompatMetadata(
+                            ctx,
+                            mediaSession,
+                            currentPlayer?.currentMediaItem,
+                            null,
+                            effective.thumb?.toString()
+                        ).let { yos.music.player.car.CarWithHooks.logArtwork(it) }
+                    }
+                }
                 return@launch
             }
 
@@ -4155,6 +4167,15 @@ class YosPlaybackService : MediaSessionService() {
                 yos.music.player.car.CarWithHooks.logArtwork(
                     "SET $mediaId src=$source bytes=${finalBytes.size} uri=$coverUri ok=$ok"
                 )
+                // Media3 的 legacy stub 在本机不发布元数据（探针实证 VIEW metadata=null），
+                // 所以自己把标题/歌手/封面位图写进 legacy MediaSessionCompat —— 车机读的是这份。
+                runCatching {
+                    yos.music.player.car.CarWithHooks.logArtwork(
+                        yos.music.player.car.CarWithHooks.publishCompatMetadata(
+                            ctx, mediaSession, updatedItem, finalBytes, coverUri?.toString()
+                        )
+                    )
+                }
             }
         }
     }

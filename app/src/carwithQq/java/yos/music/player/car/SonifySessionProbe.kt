@@ -91,12 +91,27 @@ object SonifySessionProbe {
      *  · 打出 `FW art=null`   → 会话里确实没图，问题在我们发布这一段。
      */
     fun startFrameworkWatcher(context: android.content.Context, session: MediaSession?) {
-        if (session == null) return
+        if (session == null) {
+            QQBridgeLog.log("artwork", "FW skip: session=null")
+            return
+        }
         runCatching {
-            val compat = compatOf(session) ?: return
-            val compatToken = invokeNoArg(compat, "getSessionToken") ?: return
+            val compat = SessionCompatPublisher.compatOf(session)
+            if (compat == null) {
+                QQBridgeLog.log("artwork", "FW skip: sessionCompat=null")
+                return
+            }
+            val compatToken = invokeNoArg(compat, "getSessionToken")
+            if (compatToken == null) {
+                QQBridgeLog.log("artwork", "FW skip: compatToken=null")
+                return
+            }
             val fwToken = invokeNoArg(compatToken, "getToken")
-                as? android.media.session.MediaSession.Token ?: return
+                as? android.media.session.MediaSession.Token
+            if (fwToken == null) {
+                QQBridgeLog.log("artwork", "FW skip: fwToken=null (${compatToken.javaClass.name})")
+                return
+            }
 
             val controller = android.media.session.MediaController(context, fwToken)
             controller.registerCallback(
@@ -111,7 +126,10 @@ object SonifySessionProbe {
                 },
                 android.os.Handler(android.os.Looper.getMainLooper())
             )
-            QQBridgeLog.log("artwork", "FW watcher attached")
+            QQBridgeLog.log(
+                "artwork",
+                "FW watcher attached, initial=${describeFramework(controller.metadata)}"
+            )
         }.onFailure {
             QQBridgeLog.log("artwork", "FW watcher failed: ${it.javaClass.simpleName}: ${it.message}")
         }
@@ -129,12 +147,7 @@ object SonifySessionProbe {
             "uri=${str(KEY_ALBUM_ART_URI)} uri2=${str(KEY_ART_URI)} keys=[$keys]"
     }
 
-    private fun compatOf(session: MediaSession?): Any? {
-        if (session == null) return null
-        val impl = findField(session.javaClass, "impl")?.get(session) ?: return null
-        val stub = findField(impl.javaClass, "sessionLegacyStub")?.get(impl) ?: return null
-        return findField(stub.javaClass, "sessionCompat")?.get(stub)
-    }
+    private fun compatOf(session: MediaSession?): Any? = SessionCompatPublisher.compatOf(session)
 
     // ---------- 反射小工具 ----------
 

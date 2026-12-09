@@ -43,6 +43,19 @@ object CarWithHooks {
     fun probePlayerArtwork(session: MediaSession?): String = SonifySessionProbe.describePlayerArtwork(session)
 
     /**
+     * 直接把元数据写进 legacy `MediaSessionCompat`。
+     * Media3 的 legacy stub 在本机不发布（探针实证 `VIEW metadata=null` ×32），
+     * 车机因此拿不到封面位图；这里自己补上。
+     */
+    fun publishCompatMetadata(
+        context: Context,
+        session: MediaSession?,
+        item: androidx.media3.common.MediaItem?,
+        artworkJpeg: ByteArray?,
+        coverUrl: String?
+    ): String = SessionCompatPublisher.publish(context, session, item, artworkJpeg, coverUrl)
+
+    /**
      * 车机歌词页循环键与收藏键读这两个 metadata extras；缺键车机会把按钮画成灰色不可用。
      * CarWith PLAY_MODE 编码：0=随机, 1=单曲, 2=列表循环。
      */
