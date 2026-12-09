@@ -30,7 +30,16 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build carwithQq Release APK
-        run: ./gradlew :app:assembleCarwithQqRelease --no-daemon
+        # kotlin.daemon.jvmargs 在 gradle.properties 里是 1536m（为 8GB 本机调的），
+        # CI runner 有 16GB，Kotlin 后端在这个模块上会 OOM（GC overhead limit exceeded），
+        # 这里单独放大 Kotlin/Gradle 堆，不改本地调优。
+        env:
+          GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=1024m"
+        run: |
+          ./gradlew :app:assembleCarwithQqRelease --no-daemon \
+            -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1024m" \
+            -Porg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --max-workers=2
 
       - name: Verify APK Identity (aapt2)
         run: |
