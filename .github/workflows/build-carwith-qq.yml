@@ -58,5 +58,5 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sonify-carwith-qq-release
+          name: sonify-carwith-qq-${{ github.event.inputs.cover_mode || 'a' }}
           path: app/build/outputs/apk/carwithQq/release/*.apk
