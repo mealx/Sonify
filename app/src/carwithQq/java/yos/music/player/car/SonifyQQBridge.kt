@@ -2,6 +2,7 @@ package yos.music.player.car
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Bundle
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
@@ -544,12 +545,28 @@ object SonifyQQBridge {
 }
 
 /**
- * QPlay(castType=2) 铁律：严禁向系统 MediaSessionCompat 调用 setQueue，
- * 否则 CarWith 会清空 QPlay Binder 的播放列表并导致面板点歌失效。
- * 此处仅代理 Media3 内部 MediaSessionCompat.impl 接口，将 setQueue 变成空操作，
- * 不影响 Sonify 自身的 Media3 MediaController 时间线。
+ * CarWith 适配：在 Media3 把元数据交给 legacy `MediaSessionCompat` 之前做两件事。
+ *
+ * 1. **屏蔽 `setQueue`**（QPlay castType=2 铁律）：否则 CarWith 会清空 QPlay Binder 的
+ *    播放列表，导致面板点歌失效。
+ * 2. **摘除 `MEDIA_URI`**（专辑图修复，见《专辑图修复复盘》方案 B）：
+ *    CarWith 车机端播放页的封面提取函数 `ab.c.d(MediaMetadataCompat)` 读的是
+ *    `MediaDescriptionCompat.getMediaUri()`（= `METADATA_KEY_MEDIA_URI`），**不是**
+ *    `DISPLAY_ICON_URI`。Sonify 的 MEDIA_URI 是 `kugou://song/<hash>` 占位协议，
+ *    车机 Glide 拿它必败 → 播放页大图空白。
+ *    把 MEDIA_URI 从发布出去的兼容元数据里删掉，CarWith 会自动回落到
+ *    `DISPLAY_ICON_URI`（https / 400px 酷狗封面）→ 封面原生显示。
+ *    这正是 fix27「h33 摘除 MEDIA_URI」在源码层的等价实现。
+ *
+ * 实现方式：反射拿到 `MediaSessionCompat.mImpl`（Media3 1.4.0 vendored legacy 层的
+ * 字段名是 `mImpl`，旧代码写的 `impl` 拿不到 → 之前这段从未生效），用动态代理包一层：
+ *   - `setQueue` → 空操作
+ *   - `setMetadata(MediaMetadataCompat)` → 拷贝 Bundle、删掉 MEDIA_URI 键、重建实例后再转发
+ *   - 其余方法原样转发
  */
 object QPlayLegacyQueueBlocker {
+    private const val KEY_MEDIA_URI = "android.media.metadata.MEDIA_URI"
+
     private fun findField(startClass: Class<*>, fieldName: String): Field? {
         var cur: Class<*>? = startClass
         while (cur != null) {
@@ -559,27 +576,53 @@ object QPlayLegacyQueueBlocker {
         return null
     }
 
+    /**
+     * 从 `MediaMetadataCompat` 的 Bundle 里摘掉 `MEDIA_URI`，返回新的同类型实例；
+     * 没有该键（或任何一步反射失败）就原样返回，保证零侵入。
+     */
+    private fun stripMediaUri(metadata: Any?): Any? {
+        if (metadata == null) return null
+        return runCatching {
+            val bundle = metadata.javaClass.getMethod("getBundle").invoke(metadata) as? Bundle
+                ?: return metadata
+            if (!bundle.containsKey(KEY_MEDIA_URI)) return metadata
+            val copy = Bundle(bundle)
+            copy.remove(KEY_MEDIA_URI)
+            val ctor = metadata.javaClass.getDeclaredConstructor(Bundle::class.java)
+            ctor.isAccessible = true
+            ctor.newInstance(copy)
+        }.getOrDefault(metadata)
+    }
+
     fun install(session: MediaSession) {
         runCatching {
             val sessionImpl = findField(session.javaClass, "impl")?.get(session) ?: return
             val legacyStub = findField(sessionImpl.javaClass, "sessionLegacyStub")?.get(sessionImpl) ?: return
             val sessionCompat = findField(legacyStub.javaClass, "sessionCompat")?.get(legacyStub) ?: return
-            val compatImplField = findField(sessionCompat.javaClass, "impl") ?: return
+            // Media3 1.4.0 的 vendored MediaSessionCompat 字段名是 mImpl
+            val compatImplField = findField(sessionCompat.javaClass, "mImpl")
+                ?: findField(sessionCompat.javaClass, "impl")
+                ?: return
             val realImpl = compatImplField.get(sessionCompat) ?: return
             val iface = compatImplField.type
             if (!iface.isInterface) return
 
             val proxy = Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { _, method, args ->
-                if (method.name == "setQueue") {
-                    null
-                } else {
-                    if (args == null) method.invoke(realImpl) else method.invoke(realImpl, *args)
+                when {
+                    method.name == "setQueue" -> null
+                    method.name == "setMetadata" && args != null && args.size == 1 -> {
+                        method.invoke(realImpl, stripMediaUri(args[0]))
+                    }
+                    else -> if (args == null) method.invoke(realImpl) else method.invoke(realImpl, *args)
                 }
             }
             compatImplField.set(sessionCompat, proxy)
-            QQBridgeLog.log("session", "QPlayLegacyQueueBlocker 已生效（setQueue 已屏蔽）")
+            QQBridgeLog.log(
+                "session",
+                "CarWith legacy 代理已生效（setQueue 屏蔽 + setMetadata 摘除 MEDIA_URI）"
+            )
         }.onFailure { e ->
-            QQBridgeLog.log("session", "QPlayLegacyQueueBlocker 挂载失败: ${e.message}")
+            QQBridgeLog.log("session", "CarWith legacy 代理挂载失败: ${e.message}")
         }
     }
 }
