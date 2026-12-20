@@ -213,11 +213,23 @@ class KugouApiService private constructor() {
         @Volatile private var dfid: String? = null
     }
 
+    // 本地 Rust 服务全部监听在 127.0.0.1 loopback：强制 NO_PROXY，避免系统代理/VPN 拦截本机回环
+    // 导致冷启动 /song/url 等请求偶发 IOException（此前只有 qrClient 加了 NO_PROXY）。
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
         .writeTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+        .proxy(java.net.Proxy.NO_PROXY)
         .build()
+
+    /** 走系统默认代理的公网 client（仅用于公网直连接口，失败时回退 directPublicClient）。 */
+    private val proxyPublicClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
 
     private val mutationClient by lazy {
         client.newBuilder().retryOnConnectionFailure(false)
@@ -779,7 +791,7 @@ class KugouApiService private constructor() {
 
     /**
      * 歌词（严格对齐 Dart kugou_api_client.dart:1058-1163 两步链路）：
-     *   1. GET /search/lyric?hash=<hash>            -> candidates[0].id / accesskey
+     *   1. GET /search/lyric?hash=<hash>&man=yes    -> candidates[0].id / accesskey
      *   2. GET /lyric?id&accesskey&fmt=lrc&decode=true -> data.decodeContent（LRC 明文）
      * Rust 侧实现：modules/search_more.rs(handle_lyric) + modules/lyric.rs。
      * 返回完整 /lyric 响应 JSON；POC 页面自行取 decodeContent 展示。
@@ -788,7 +800,7 @@ class KugouApiService private constructor() {
         try {
             if (!ensureServer()) return@withContext Result.failure(Exception("Server not running"))
 
-            val (sCode, sBody) = httpGetWithRetry("/search/lyric", mapOf("hash" to hash.lowercase()))
+            val (sCode, sBody) = httpGetWithRetry("/search/lyric", buildSearchLyricParams(hash))
             Log.d(TAG, "/search/lyric -> HTTP $sCode, body length=${sBody.length}")
             sBody.chunked(3500).forEachIndexed { i, c -> Log.d(TAG, "/search/lyric body[$i]: $c") }
             if (sCode !in 200..299) return@withContext Result.failure(IOException("/search/lyric HTTP $sCode: ${sBody.take(200)}"))
@@ -820,6 +832,61 @@ class KugouApiService private constructor() {
             Result.success(JSONObject(body))
         } catch (e: Exception) {
             Log.e(TAG, "getLyric exception", e)
+            Result.failure(e)
+        }
+    }
+
+    /** 歌词候选（/search/lyric candidates 数组元素）。 */
+    data class LyricCandidate(val id: String, val accesskey: String)
+
+    /**
+     * 获取某首歌的全部歌词候选（对齐 md3Music 的翻译回退链）：
+     * 酷狗中文翻译（TME 翻译版）常是独立于官方主版本的候选 id，主候选可能只带罗马音，
+     * 需要遍历其余候选找翻译。
+     *   GET /search/lyric?hash=<hash>&man=yes -> data.candidates[].id / accesskey
+     */
+    suspend fun getLyricCandidates(hash: String): Result<List<LyricCandidate>> = withContext(Dispatchers.IO) {
+        try {
+            if (!ensureServer()) return@withContext Result.failure(Exception("Server not running"))
+            val (sCode, sBody) = httpGetWithRetry("/search/lyric", buildSearchLyricParams(hash))
+            if (sCode !in 200..299) return@withContext Result.failure(IOException("/search/lyric HTTP $sCode: ${sBody.take(200)}"))
+            val sJson = JSONObject(sBody)
+            val sData = sJson.optJSONObject("data") ?: sJson
+            val candidates = sData.optJSONArray("candidates")
+                ?: return@withContext Result.failure(IOException("No lyric candidates in /search/lyric response"))
+            val list = mutableListOf<LyricCandidate>()
+            for (i in 0 until candidates.length()) {
+                val c = candidates.optJSONObject(i) ?: continue
+                val id = c.optString("id", "")
+                if (id.isNotEmpty()) list += LyricCandidate(id, c.optString("accesskey", ""))
+            }
+            Log.d(TAG, "/search/lyric?man=yes -> HTTP $sCode, candidates=${list.size}")
+            Result.success(list)
+        } catch (e: Exception) {
+            Log.e(TAG, "getLyricCandidates exception", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * 按指定候选拉取歌词（翻译回退用）：
+     *   GET /lyric?id&accesskey&fmt&decode=true
+     * 与 [getLyric] 的第二步同参，只是候选 id 由调用方指定而非固定 candidates[0]。
+     */
+    suspend fun getLyricByCandidate(id: String, accesskey: String, fmt: String = "krc"): Result<JSONObject> = withContext(Dispatchers.IO) {
+        try {
+            if (!ensureServer()) return@withContext Result.failure(Exception("Server not running"))
+            val params = mutableMapOf(
+                "id" to id,
+                "fmt" to fmt,
+                "decode" to "true"
+            )
+            if (accesskey.isNotEmpty()) params["accesskey"] = accesskey
+            val (code, body) = httpGetWithRetry("/lyric", params)
+            if (code !in 200..299) return@withContext Result.failure(IOException("/lyric HTTP $code: ${body.take(200)}"))
+            Result.success(JSONObject(body))
+        } catch (e: Exception) {
+            Log.e(TAG, "getLyricByCandidate exception", e)
             Result.failure(e)
         }
     }
@@ -2217,7 +2284,7 @@ class KugouApiService private constructor() {
             .build()
 
         val preferDirect = yos.music.player.code.OnlineProxyHealth.isBypassed()
-        val firstClient = if (preferDirect) directPublicClient else client
+        val firstClient = if (preferDirect) directPublicClient else proxyPublicClient
         val firstAttempt = runCatching {
             val (code, body) = firstClient.newCall(request).awaitResponseBody()
             if (code !in 200..299 || body.isEmpty()) {
@@ -2625,3 +2692,13 @@ private fun Map<*, *>.strAt(vararg keys: String): String? {
     }
     return null
 }
+
+/**
+ * 构造 `/search/lyric` 查询参数：必须显式带上 `man=yes`，
+ * 否则 Rust 侧默认 `man=no`，酷狗只返回官方主版本（可能只有罗马音），
+ * 漏掉独立的 TME 中文翻译候选（对齐 md3Music `kugou_api_client.dart`）。
+ */
+internal fun buildSearchLyricParams(hash: String): Map<String, String> = mapOf(
+    "hash" to hash.lowercase(),
+    "man" to "yes"
+)

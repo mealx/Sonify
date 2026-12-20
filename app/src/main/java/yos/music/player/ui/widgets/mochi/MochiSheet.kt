@@ -250,7 +250,7 @@ fun MochiSheet(
     state: MochiSheetState,
     modifier: Modifier = Modifier,
     onDismiss: () -> Unit = {},
-    color: Color = if (isFlamingoInDarkMode()) Color(0xFF1C1C1E) else Color(0xFFF7F7FA),
+    color: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     grabber: Boolean = true,
     /** 叠层子面板（如二层选歌面板）的实时出现进度 0f..1f：驱动本面板同步微缩上退，退场时跟随放大归位。 */
     nestedPresence: () -> Float = { 0f },
@@ -537,23 +537,36 @@ internal fun InWindowOverlay(leaving: () -> Boolean = { false }, content: @Compo
         val decor = hostView.rootView as ViewGroup
         decor.addView(overlay, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         onDispose {
-            if (overlay.hasFocus()) {
-                val old = decor.descendantFocusability
-                decor.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                decor.removeView(overlay)
-                decor.post { decor.descendantFocusability = old }
-            } else {
-                decor.removeView(overlay)
+            overlay.disposed = true
+            overlay.alpha = 0f
+            (overlay.getChildAt(0) as? ComposeView)?.disposeComposition()
+            // 绝不可在 onDispose 中同步调 decor.removeView(overlay)：
+            // 当宿主位于 Dialog 窗口内（如分享歌词弹窗里的 MochiToastHost）时，
+            // Dialog.dismiss() -> DecorView.dispatchDetachedFromWindow() 会在遍历 mChildren 中途
+            // 触发 AbstractComposeView.onDetachedFromWindow() -> onDispose；
+            // 同步 removeView 会把未遍历到的槽位置 null，引发 ViewGroup.dispatchDetachedFromWindow NPE。
+            // 先立即停用触摸与渲染并释放子组合，再延迟到主线程下一轮消息摘除 View，避免遍历重入。
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                val parentGroup = overlay.parent as? ViewGroup ?: return@post
+                if (overlay.hasFocus()) {
+                    val old = parentGroup.descendantFocusability
+                    parentGroup.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    parentGroup.removeView(overlay)
+                    parentGroup.post { parentGroup.descendantFocusability = old }
+                } else {
+                    parentGroup.removeView(overlay)
+                }
             }
-            (overlay.getChildAt(0) as ComposeView).disposeComposition()
         }
     }
 }
 
 private class OverlayFrame(context: Context, private val leaving: () -> Boolean) : FrameLayout(context) {
     private var passing = false
+    var disposed = false
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (disposed) return false
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) passing = leaving()
         return if (passing) false else super.dispatchTouchEvent(ev)
     }
@@ -711,7 +724,11 @@ internal fun MochiSheetCloseButton(
     modifier: Modifier = Modifier,
 ) {
     val isDark = isFlamingoInDarkMode()
-    val container = if (isDark) Color(0xFF2C2C2E) else Color.White
+    val container = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    }
     val tint = MaterialTheme.colorScheme.onSurface
     Box(
         modifier = modifier

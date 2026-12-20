@@ -1,45 +1,45 @@
 {
   "schemaVersion": 1,
   "applicationId": "com.sonify.music",
-  "versionCode": 14,
-  "versionName": "0.2.7-v2",
-  "publishedAt": "2026-12-01T14:22:21Z",
-  "minSdk": 23,
+  "versionCode": 20,
+  "versionName": "0.3.0-preview2",
+  "publishedAt": "2026-12-14T09:16:44Z",
+  "minSdk": 31,
   "abis": [
     "arm64-v8a",
     "armeabi-v7a"
   ],
-  "apkUrl": "https://github.com/XiaoZhi0729/Sonify/releases/download/v0.2.7-v2/Sonify-v0.2.7-v2.apk",
+  "apkUrl": "https://github.com/XiaoZhi0729/Sonify/releases/download/v0.3.0-preview2/Sonify-v0.3.0-preview2.apk",
   "mirrorApkUrls": [
-    "https://gitee.com/XiaoZhi114514/Sonify/releases/download/v0.2.7-v2/Sonify-v0.2.7-v2.apk"
+    "https://gitee.com/XiaoZhi114514/Sonify/releases/download/v0.3.0-preview2/Sonify-v0.3.0-preview2.apk"
   ],
-  "apkSize": 26068478,
-  "sha256": "d90b4502e1b7e2d81b23bfce4a907b1a6d05a25f1f94beb0ab8aa010e4243454",
-  "releasePageUrl": "https://github.com/XiaoZhi0729/Sonify/releases/tag/v0.2.7-v2",
+  "apkSize": 36619038,
+  "sha256": "e8c290e6593e5478dfe0993199df5b09729aba47786db856619636d8fc340811",
+  "releasePageUrl": "https://github.com/XiaoZhi0729/Sonify/releases/tag/v0.3.0-preview2",
   "releaseNotes": {
     "en": [
-      "Preview v0.2.7-v2: add local/embedded TTML lyric parser and phonetic/romanization toggle.",
-      "Playback: add auto-play on Bluetooth audio device connect; highlight active track and auto-scroll in queue; swipe down lyrics to reveal bottom controls.",
-      "Vocal separation: add GPU/NNAPI hardware acceleration with crash circuit-breaker fallback.",
-      "Tablet & UI: full-height landscape right pane (+14% lyric area), landscape Music Gallery split layout, swipe-to-remove on Recently Played, and API < 33 progressive blur refinement."
+      "Glasmio 0.1.6 Liquid Glass Migration: migrated theme, controls, dialogs, cascading menus, top/bottom bars, player, search, gallery, detail pages, and MV player to the native Glasmio pipeline (minSdk raised to Android 12 / API 31).",
+      "Tri-Mode Navigation & Tablet Support: added portrait/landscape bottom bars, tablet top TabBar & morphing sidebar host, and a Detach Search Button toggle.",
+      "Performance & Size Optimization: trimmed unused glasmio-icons SF Symbols shards (APK reduced from ~105.6 MB to ~34.9 MB) and enabled lossless 120Hz single-pass backdrop rendering.",
+      "Fixes: resolved tablet split-pane corners, TabBar title overlap, sidebar morph dark flash/offset, mini-player surface, and cover gradient scrim leak."
     ],
     "zh-CN": [
-      "预览版 0.2.7-v2：新增本地外挂/内嵌 TTML 歌词解析，以及音译/罗马音显示开关。",
-      "播放与交互：新增连接蓝牙后自动播放音乐；播放列表当前歌曲高亮并支持切歌跟随滚动；歌词页下滑自动显示底部控件。",
-      "人声分离：接入带崩溃熔断保护的 GPU/NNAPI 硬件加速。",
-      "平板与界面：横屏播放页右侧栏改为整屏定位（歌词高度 +14%），音乐画廊支持横屏分栏布局，最近播放支持滑动移除，API < 33 艺人倒影改用连续三线性渐进模糊。"
+      "Glasmio 0.1.6 液态玻璃全面迁移：全局主题、控件、弹窗、级联下拉菜单、顶栏/底栏、播放页、搜索、画廊、详情页与 MV 播放器全部切换至 Glasmio 原生管线（最低支持 Android 12 / API 31）。",
+      "三模导航与平板适配：新增竖屏/横屏底栏、平板顶部 TabBar 与可折叠侧边栏变形宿主，以及底栏「独立搜索按钮」开关。",
+      "体积与性能双优化：裁剪未使用的 SF Symbols 图标分片，安装包由 ~105.6 MB 缩减至 ~34.9 MB；启用无损 120Hz 单遍背景录制管线。",
+      "问题修复：修复平板分栏圆角、TabBar 标题重叠、侧边栏暗闪与菜单偏移、迷你播放器表面及封面渐变遮罩泄漏。"
     ],
     "zh-TW": [
-      "預覽版 0.2.7-v2：新增本機外掛/內嵌 TTML 歌詞解析，以及音譯/羅馬音顯示開關。",
-      "播放與互動：新增連接藍牙後自動播放音樂；播放清單目前歌曲高亮並支援切歌跟隨捲動；歌詞頁下滑自動顯示底部控制列。",
-      "人聲分離：接入具備崩潰熔斷保護的 GPU/NNAPI 硬體加速。",
-      "平板與介面：橫向播放頁右側欄改為全螢幕定位（歌詞高度 +14%），音樂畫廊支援橫向分欄版面，最近播放支援滑動移除，API < 33 藝人倒影改用連續三線性漸進模糊。"
+      "Glasmio 0.1.6 液態玻璃全面遷移：全域主題、控制項、彈窗、級聯下拉選單、頂欄/底欄、播放頁、搜尋、畫廊、詳情頁與 MV 播放器全部切換至 Glasmio 原生管線（最低支援 Android 12 / API 31）。",
+      "三模導覽與平板適配：新增直向/橫向底欄、平板頂部 TabBar 與可摺疊側邊欄變形宿主，以及底欄「獨立搜尋按鈕」開關。",
+      "體積與效能雙最佳化：裁剪未使用的 SF Symbols 圖示分片，安裝包由 ~105.6 MB 縮減至 ~34.9 MB；啟用無損 120Hz 單遍背景錄製管線。",
+      "問題修復：修復平板分欄圓角、TabBar 標題重疊、側邊欄暗閃與選單偏移、迷你播放器表面及封面漸層遮罩洩漏。"
     ],
     "ja": [
-      "プレビュー版 0.2.7-v2：ローカル/埋め込み TTML 歌詞パーサーと発音・ローマ字表示スイッチを追加。",
-      "再生と操作：Bluetooth 接続時の自動再生、再生キューの現在曲ハイライト・自動追従スクロール、歌詞画面下スワイプでのコントロール表示に対応。",
-      "ボーカル分離：クラッシュ保護付き GPU/NNAPI ハードウェアアクセラレーションに対応。",
-      "タブレット・UI：横画面右ペイン拡大（歌詞表示 +14%）、ミュージックギャラリー横向きレイアウト、最近再生のスワイプ削除、API < 33 ブラー改善。"
+      "Glasmio 0.1.6 リキッドグラス全面移行：テーマ・コントロール・ダイアログ・カスケードメニュー・バー・再生画面・検索・ギャラリー等を Glasmio ネイティブパイプラインへ移行（minSdk は Android 12 / API 31）。",
+      "3モードナビ＆タブレット対応：縦/横ボトムバー、タブレット上部 TabBar と変形サイドバー、独立検索ボタントグルを追加。",
+      "サイズ・性能最適化：未使用の SF Symbols シャードを削減し APK を約 105.6 MB から約 34.9 MB へ軽量化。ロスレス 120Hz シングルパス描画を有効化。",
+      "不具合修正：タブレット分割角丸、TabBar タイトル重なり、サイドバー暗転・位置ずれ、ミニプレイヤー描画やカバーグラデーション漏れを修正。"
     ]
   }
 }

@@ -205,11 +205,7 @@ interface UI {
         // 私人FM（主页顶部入口卡；需登录）
         const val PersonalFmDetail = "PersonalFmDetail"
 
-        // 音乐画廊（私人FM 封面的手势翻页画廊；入口在 Library›在线音乐）。
-        // 全屏沉浸页：MainActivity 按本路由隐藏全局底栏 / 迷你播放条、把底部渐隐遮罩
-        // 归零，并强制状态栏图标为纯白（见 MainActivity 的 hideAppChrome）。
-        // 因此它仍留在 Library house 的栈内（保住"资料库→画廊→返回"语义），
-        // 但视觉上不经过任何全局 chrome。
+        // 音乐画廊根页。隐藏标签时，资料库仍可将它作为子页打开。
         const val MusicGallery = "MusicGallery"
 
         // 歌手详情（本地歌手列表点击 / 在线场景入口；artistId 可空，为空时按 artistName 搜索解析）
@@ -293,6 +289,8 @@ interface UI {
             const val ExoplayerSetting = "ExoplayerSetting"
             const val OnlineQualitySetting = "OnlineQualitySetting"
             const val PlaybackAudioSetting = "PlaybackAudioSetting"
+            const val Equalizer = "Equalizer"
+            const val UsbExclusive = "UsbExclusive"
             const val About = "About"
             const val Acknowledgements = "Acknowledgements"
             const val DonateSupport = "DonateSupport"
@@ -306,14 +304,22 @@ interface UI {
             const val BottomBarSetting = "BottomBarSetting"
             const val LayoutCustomizationSetting = "LayoutCustomizationSetting"
             const val LayoutCustomizationTabArg = "tab"
+            const val LayoutCustomizationSourceArg = "source"
             const val LayoutCustomizationPattern =
-                "$LayoutCustomizationSetting?$LayoutCustomizationTabArg={$LayoutCustomizationTabArg}"
+                "$LayoutCustomizationSetting?$LayoutCustomizationTabArg={$LayoutCustomizationTabArg}&$LayoutCustomizationSourceArg={$LayoutCustomizationSourceArg}"
 
-            fun layoutCustomizationRoute(tab: String = "bottom_bar"): String =
+            fun layoutCustomizationRoute(
+                tab: String = "bottom_bar",
+                source: String? = null
+            ): String = if (source.isNullOrBlank()) {
                 "$LayoutCustomizationSetting?$LayoutCustomizationTabArg=${routeEncode(tab)}"
+            } else {
+                "$LayoutCustomizationSetting?$LayoutCustomizationTabArg=${routeEncode(tab)}&$LayoutCustomizationSourceArg=${routeEncode(source)}"
+            }
             // 播放页专属设置的独立二级页（音量条/评论入口/高潮片段/全屏封面/背景）
             const val PlaybackSetting = "PlaybackSetting"
             const val GlassEffectSetting = "GlassEffectSetting"
+            const val AppIconSetting = "AppIconSetting"
             const val NotificationSetting = "NotificationSetting"
             const val KugouLogin = "KugouLogin"
             const val KugouVipSignIn = "KugouVipSignIn"

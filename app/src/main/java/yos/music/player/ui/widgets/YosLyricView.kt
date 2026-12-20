@@ -173,6 +173,9 @@ import yos.music.player.code.MediaController
 import yos.music.player.code.hdr.LyricHdr
 import yos.music.player.code.hdr.hdrSolidBrush
 import yos.music.player.code.utils.others.YosDiagnostics
+import yos.music.player.ui.pages.LocalPlayerManualLyricsScroll
+import yos.music.player.ui.pages.PlayerLyricsScrollAction
+import yos.music.player.ui.pages.PlayerLyricsScrollGestureTracker
 import yos.music.player.ui.widgets.lyricshare.LocalLyricsShareHost
 import yos.music.player.ui.widgets.lyricshare.LyricsShareSourceStyle
 import yos.music.player.ui.widgets.lyricshare.sharePhonetic
@@ -188,6 +191,7 @@ private const val LyricSungCoverMix = 0.3f
 // 与 NowPlaying.kt SDR 底部 DstIn 渐变遮罩完全一致的逐段不透明度曲线（仅在 hdrBrush != null 时传入，
 // 避免关闭 HDR 或不支持 HDR 时在外层遮罩之外再叠加一次衰减）。
 private val HdrBottomFadeStopsControlsVisible = listOf(1f, 0.233f, 0.043f, 0f)
+private val BottomHeaderFadeStops = listOf(1f, 0.55f, 0.18f, 0f)
 private val HdrBottomFadeStopsControlsHidden = listOf(1f, 0.262f, 0.124f, 0.032f, 0f)
 private val BottomFadeControlsVisible = LyricsFade.Range(
     7f / 17f,
@@ -332,8 +336,13 @@ fun YosLyricViewLib(
     startInset: Dp = 16.dp,
     endInset: Dp = 16.dp,
     lastLineObstructionFraction: Float = 0f,
+    activeAnchorFraction: Float = LYRIC_ACTIVE_ANCHOR_FRACTION,
+    customBottomFadeEndFraction: Float? = null,
+    useOcclusionMask: Boolean = false,
+    placeholderModifier: Modifier = Modifier,
     active: Boolean = true,
     isPlaying: () -> Boolean = { true },
+    playbackSpeed: () -> Float = { 1f },
     contentSlideFraction: () -> Float = { 0f },
     onLineLongPress: ((SyncedLyrics, ISyncedLine) -> Unit)? = null,
 ) {
@@ -347,6 +356,7 @@ fun YosLyricViewLib(
     val lineBalanceSetting = SettingsLibrary.LyricLineBalance
     val duetAlignmentSetting = SettingsLibrary.LyricDuetAlignment
     val showPhoneticSetting = SettingsLibrary.LyricShowPhonetic
+    val showTranslationSetting = translationLambda()
     val customFontPathSetting = SettingsLibrary.LyricCustomFontPath
     val style = remember(
         renderStyleRevision,
@@ -387,6 +397,7 @@ fun YosLyricViewLib(
                 ImageRequest.Builder(context)
                     .data(lyricCoverUri)
                     .size(96)
+                    .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
                     .allowHardware(false)
                     .build()
             )
@@ -417,13 +428,13 @@ fun YosLyricViewLib(
         if (hdrBoost > 1.001f) hdrSolidBrush(textColor.copy(alpha = 1f), hdrBoost) else null
     }
 
-    val lyrics = remember(entries, richSyncedLyrics, duetAlignmentSetting, showPhoneticSetting) {
+    val lyrics = remember(entries, richSyncedLyrics, duetAlignmentSetting) {
         resolveSyncedLyrics(
             entries = entries,
             otherSideForLines = otherSideForLines,
             syncedLyrics = richSyncedLyrics,
             duetAlignment = duetAlignmentSetting,
-            showPhonetic = showPhoneticSetting,
+            showPhonetic = true,
         )
     }
 
@@ -432,20 +443,71 @@ fun YosLyricViewLib(
     // 收起或暂停时不空转 withFrameNanos。
     val latestLiveTime by rememberUpdatedState(liveTimeLambda)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestPlaybackSpeed by rememberUpdatedState(playbackSpeed)
     val lifecycleOwner = LocalLifecycleOwner.current
-    val positionState = remember { mutableIntStateOf(liveTimeLambda()) }
-    var recalibrateFlag by remember { mutableStateOf(true) }
+    val positionClock = remember { LyricPositionClock(initialPosMs = liveTimeLambda()) }
+    val positionState = remember { mutableIntStateOf(positionClock.displayedPosMs) }
     fun syncPositionNow() {
-        val value = latestLiveTime()
+        val value = positionClock.syncNow(latestLiveTime())
         if (value != positionState.intValue) positionState.intValue = value
-        recalibrateFlag = true
     }
     LaunchedEffect(active, entries, lyricCoverUri) {
-        if (active) syncPositionNow()
+        syncPositionNow()
     }
+    val latestLyrics by rememberUpdatedState(lyrics)
     LaunchedEffect(active, lifecycleOwner) {
-        if (!active) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (!active) {
+                // 歌词页保活隐藏期间：不跑 60fps 逐字扫光，仅低频检查「是否换句或大幅 seek」，
+                // 换句时静默推进 positionState（此时 firstFollow=true 走 snap、且外层跳过绘制），
+                // 做到零 GPU 开销、极低 CPU 开销，同时保证再次打开歌词瞬间已停在当前句。
+                var lastTrackedLineIdx = -2
+                fun findLineIndex(posMs: Int): Int {
+                    val lines = latestLyrics.lines
+                    if (lines.isEmpty()) return -1
+                    var lo = 0
+                    var hi = lines.lastIndex
+                    var ans = -1
+                    while (lo <= hi) {
+                        val mid = (lo + hi) ushr 1
+                        if (lines[mid].start <= posMs) {
+                            ans = mid
+                            lo = mid + 1
+                        } else {
+                            hi = mid - 1
+                        }
+                    }
+                    return ans
+                }
+                fun syncIfLineChanged() {
+                    val posMs = latestLiveTime()
+                    val lineIdx = findLineIndex(posMs)
+                    if (lineIdx != lastTrackedLineIdx || abs(posMs - positionState.intValue) >= 3_000) {
+                        lastTrackedLineIdx = lineIdx
+                        syncPositionNow()
+                    }
+                }
+                syncIfLineChanged()
+                launch {
+                    snapshotFlow { MainViewModelObject.scrubPositionMs.value }
+                        .collect { scrub ->
+                            if (scrub != null) {
+                                lastTrackedLineIdx = findLineIndex(scrub)
+                                syncPositionNow()
+                            }
+                        }
+                }
+                snapshotFlow { latestIsPlaying() }
+                    .collectLatest { playing ->
+                        syncIfLineChanged()
+                        if (!playing) return@collectLatest
+                        while (isActive) {
+                            delay(450L)
+                            syncIfLineChanged()
+                        }
+                    }
+                return@repeatOnLifecycle
+            }
             syncPositionNow()
             launch {
                 snapshotFlow { MainViewModelObject.scrubPositionMs.value }
@@ -455,42 +517,23 @@ fun YosLyricViewLib(
                 .collectLatest { playing ->
                     syncPositionNow()
                     if (!playing) return@collectLatest
-                    var anchorPosMs = positionState.intValue
-                    var anchorFrameNanos = 0L
-                    var lastCalibrateNanos = 0L
                     while (isActive) {
                         // 稳态逐字扫光节流到 ~60Hz（120Hz 屏每 2 个 VSYNC 推进一次，60Hz 屏仍对齐每帧）：
                         // 切行滚动（scrollAnimationSpec）、链式弹簧和手势拖动仍走 Compose 原生 120Hz 动画时钟，
                         // 拖动进度条或刚 seek/切歌重校准时跳过节流以零延迟响应。
-                        if (
-                            MainViewModelObject.scrubPositionMs.value == null &&
-                                !recalibrateFlag &&
-                                anchorFrameNanos != 0L
-                        ) {
+                        val scrubbing = MainViewModelObject.scrubPositionMs.value != null
+                        if (positionClock.shouldThrottleFrame(scrubbing)) {
                             delay(12L)
                         }
                         withFrameNanos { frameNanos ->
-                            if (MainViewModelObject.scrubPositionMs.value != null) {
-                                val real = latestLiveTime()
-                                if (real != positionState.intValue) positionState.intValue = real
-                                recalibrateFlag = true
-                            } else if (
-                                recalibrateFlag ||
-                                    anchorFrameNanos == 0L ||
-                                    frameNanos - lastCalibrateNanos >= 250_000_000L
-                            ) {
-                                val real = latestLiveTime()
-                                anchorPosMs = real
-                                anchorFrameNanos = frameNanos
-                                lastCalibrateNanos = frameNanos
-                                recalibrateFlag = false
-                                if (real != positionState.intValue) positionState.intValue = real
-                            } else {
-                                val elapsedMs = ((frameNanos - anchorFrameNanos) / 1_000_000L).toInt()
-                                val interpolated = anchorPosMs + elapsedMs
-                                if (interpolated != positionState.intValue) {
-                                    positionState.intValue = interpolated
-                                }
+                            val nextPos = positionClock.tick(
+                                frameNanos = frameNanos,
+                                scrubPosMs = MainViewModelObject.scrubPositionMs.value,
+                                realPosMsProvider = latestLiveTime,
+                                playbackSpeed = latestPlaybackSpeed(),
+                            )
+                            if (nextPos != positionState.intValue) {
+                                positionState.intValue = nextPos
                             }
                         }
                     }
@@ -507,11 +550,24 @@ fun YosLyricViewLib(
             ) { onBackClick() }
     ) {
         if (entries.isEmpty()) {
-            Text(
-                text = uiConfig.noLrcText,
-                color = Color(0x66FFFFFF),
-                modifier = Modifier.align(Alignment.Center)
-            )
+            val emptyHolderModifier = if (useOcclusionMask) {
+                Modifier.fillMaxSize().then(placeholderModifier)
+            } else if (customBottomFadeEndFraction != null && weightLambda()) {
+                Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(customBottomFadeEndFraction.coerceIn(0.35f, 1f))
+            } else {
+                Modifier.fillMaxSize()
+            }
+            Box(
+                modifier = emptyHolderModifier,
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = uiConfig.noLrcText,
+                    color = Color(0x66FFFFFF),
+                )
+            }
         } else {
             // 库内部左右各留 16dp，封面是 32dp；这里再补 16dp，两侧与封面齐平
             // （平板横屏传 16/4：左留白保持不变，右侧只留 4dp，行宽多出 12dp）
@@ -521,8 +577,11 @@ fun YosLyricViewLib(
                 // 常量 32dp inset 会把 anchor−inset 压到 0，渐隐带整条消失变成硬边。
                 // 这里按实际高度算出收窄后的 inset 再交给库，两层同时保住。
                 val topFadeInset = with(localDensity) {
-                    lyricTopFadeInsetPx(maxHeight.toPx(), LYRIC_TOP_FADE_INSET_DP.dp.toPx())
-                        .toDp()
+                    lyricTopFadeInsetPx(
+                        viewportHeightPx = maxHeight.toPx(),
+                        insetPx = LYRIC_TOP_FADE_INSET_DP.dp.toPx(),
+                        anchorFraction = activeAnchorFraction,
+                    ).toDp()
                 }
                 val bottomContentPadding = with(localDensity) {
                     lyricBottomContentPaddingPx(maxHeight.toPx(), lastLineObstructionFraction)
@@ -541,7 +600,6 @@ fun YosLyricViewLib(
                     fontWeightSetting,
                     lineBalanceSetting,
                     duetAlignmentSetting,
-                    showPhoneticSetting,
                     richSyncedLyrics != null,
                     customFontPathSetting,
                     localDensity.fontScale,
@@ -557,7 +615,7 @@ fun YosLyricViewLib(
                         lineBalance = lineBalanceSetting,
                         customFontPath = customFontPathSetting,
                         duetAlignment = duetAlignmentSetting,
-                        showPhonetic = showPhoneticSetting,
+                        showPhonetic = true,
                         hasRichSyncedLyrics = richSyncedLyrics != null,
                     )
                 }
@@ -624,50 +682,46 @@ fun YosLyricViewLib(
                         }
                     }
                 }
-                // 进入页面后的第一次跟随用瞬时定位：离开歌词页期间播放位置已经变了，
-                // 回来时不要从旧位置滚过去。之后恢复正常补间。
+                // 进入（或保活切回）歌词页后的第一次跟随用瞬时定位：离开歌词页期间播放位置已经变了，
+                // 回来时不要从旧位置滚过去。之后迅速恢复正常补间与弹性链。
                 var firstFollow by remember { mutableStateOf(true) }
-                LaunchedEffect(Unit) {
-                    delay(600)
-                    firstFollow = false
+                LaunchedEffect(active) {
+                    if (active) {
+                        firstFollow = true
+                        syncPositionNow()
+                        delay(250)
+                        firstFollow = false
+                    } else {
+                        firstFollow = true
+                    }
                 }
                 val latestOnScrollDown by rememberUpdatedState(onScrollDown)
-                val swipeDownThresholdPx = with(localDensity) { 12.dp.toPx() }
-                val showControlsOnScrollDown = remember(swipeDownThresholdPx) {
+                val latestOnManualScrollHide by rememberUpdatedState(LocalPlayerManualLyricsScroll.current)
+                val swipeControlsThresholdPx = with(localDensity) { 12.dp.toPx() }
+                val lyricControlsNestedScroll = remember(swipeControlsThresholdPx) {
+                    val tracker = PlayerLyricsScrollGestureTracker(
+                        thresholdPx = swipeControlsThresholdPx,
+                        revealCooldownMs = 300L,
+                    )
                     object : NestedScrollConnection {
-                        private var downwardDragPx = 0f
-                        private var triggeredInGesture = false
-                        private var lastTriggerUptimeMs = 0L
-
                         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                             if (source == NestedScrollSource.UserInput) {
-                                if (available.y > 0f) {
-                                    downwardDragPx += available.y
-                                    if (downwardDragPx >= swipeDownThresholdPx) {
-                                        val now = android.os.SystemClock.uptimeMillis()
-                                        if (!triggeredInGesture || now - lastTriggerUptimeMs >= 300L) {
-                                            triggeredInGesture = true
-                                            lastTriggerUptimeMs = now
-                                            latestOnScrollDown()
-                                        }
-                                    }
-                                } else if (available.y < 0f) {
-                                    downwardDragPx = 0f
-                                    triggeredInGesture = false
+                                when (tracker.onUserScroll(available.y, android.os.SystemClock.uptimeMillis())) {
+                                    PlayerLyricsScrollAction.Reveal -> latestOnScrollDown()
+                                    PlayerLyricsScrollAction.Hide -> latestOnManualScrollHide()
+                                    PlayerLyricsScrollAction.None -> Unit
                                 }
                             }
                             return Offset.Zero
                         }
 
                         override suspend fun onPreFling(available: Velocity): Velocity {
-                            downwardDragPx = 0f
-                            triggeredInGesture = false
+                            tracker.reset()
                             return Velocity.Zero
                         }
 
                         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                            downwardDragPx = 0f
-                            triggeredInGesture = false
+                            tracker.reset()
                             return Velocity.Zero
                         }
                     }
@@ -715,8 +769,7 @@ fun YosLyricViewLib(
                             return@KaraokeLyricsView
                         }
                         mediaEvent.onSeek(line.start)
-                        positionState.intValue = line.start
-                        recalibrateFlag = true
+                        positionState.intValue = positionClock.onSeekCommitted(line.start)
                     },
                     onLinePressed = { line ->
                         if (listState.isScrollInProgress || abs(overscrollOffsetPx.floatValue) > 0.5f) {
@@ -725,7 +778,7 @@ fun YosLyricViewLib(
                         val lineText = line.shareText().trim()
                         if (lineText.isBlank()) return@KaraokeLyricsView
                         Vibrator.longClick(context)
-                        val showTrans = translationLambda()
+                        val showTrans = showTranslationSetting
                         val hasTrans = showTrans && !line.shareTranslation().isNullOrBlank()
                         val hasPhonetic = showPhoneticSetting && !line.sharePhonetic().isNullOrBlank()
                         val isRightAligned = (line as? KaraokeLine)?.alignment == KaraokeAlignment.End
@@ -804,7 +857,7 @@ fun YosLyricViewLib(
                             offsetObserver = { overscrollOffsetPx.floatValue = it },
                             applyVisualOffset = false,
                         )
-                        .nestedScroll(showControlsOnScrollDown),
+                        .nestedScroll(lyricControlsNestedScroll),
                     normalLineTextStyle = renderStyles.normal,
                     translationTextStyle = renderStyles.translation,
                     accompanimentLineTextStyle = renderStyles.accompaniment,
@@ -827,11 +880,24 @@ fun YosLyricViewLib(
                     useBlurEffect = blurLambda(),
                     blurDelta = focusBlurDeltaPx,
                     maxBlurRadius = focusBlurMaxPx,
-                    showTranslation = translationLambda(),
+                    showTranslation = showTranslationSetting,
                     showPhonetic = showPhoneticSetting,
-                    anchor = LyricsAnchor.Fraction(LYRIC_ACTIVE_ANCHOR_FRACTION),
+                    anchor = LyricsAnchor.Fraction(activeAnchorFraction),
                     topFade = LyricsFade.ToAnchor(topFadeInset),
-                    bottomFade = if (weightLambda()) {
+                    bottomFade = if (useOcclusionMask) {
+                        // 经典竖屏模式由外层 playerLyricsControlMask 与底部控件同频羽化，
+                        // 内部保持稳态全屏底渐隐，消除 1 帧硬切与控件显隐期 KaraokeLyricsView 重组。
+                        BottomFadeControlsHidden
+                    } else if (customBottomFadeEndFraction != null && weightLambda()) {
+                        val (fadeStart, fadeEnd) = lyricBottomFadeRangeForVisibleEnd(
+                            customBottomFadeEndFraction
+                        )
+                        LyricsFade.Range(
+                            fadeStart,
+                            fadeEnd,
+                            alphaStops = BottomHeaderFadeStops,
+                        )
+                    } else if (weightLambda()) {
                         BottomFadeControlsVisible
                     } else {
                         BottomFadeControlsHidden
@@ -841,7 +907,10 @@ fun YosLyricViewLib(
                         if (firstFollow) snap() else tween(650, easing = FastOutSlowInEasing),
                     // 柔和档（KASUMI）沿用库默认柔和弹性链；迅捷档（LYRICS_X）正常跟随走 LyricsXSpring，
                     // 非参考态使用临界阻尼 LyricFollowScrollChain。
-                    scrollChain = if (motionStyle == LyricsMotionStyle.KASUMI) {
+                    // 隐藏保活与刚切回首帧窗口（firstFollow=true）关闭弹簧链，确保走 snap() 瞬时就位。
+                    scrollChain = if (firstFollow) {
+                        null
+                    } else if (motionStyle == LyricsMotionStyle.KASUMI) {
                         gentleScrollChain
                     } else {
                         LyricFollowScrollChain

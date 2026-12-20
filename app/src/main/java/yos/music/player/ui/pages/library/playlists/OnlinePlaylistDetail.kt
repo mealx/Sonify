@@ -7,6 +7,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import yos.music.player.ui.widgets.basic.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -36,8 +38,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -45,7 +45,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +101,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import yos.music.player.R
+import io.github.neoruaa.glasmio.core.LocalGlassColors
 import yos.music.player.code.MediaController
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
@@ -111,6 +111,7 @@ import yos.music.player.data.objects.CollectedPlaylistsObject
 import yos.music.player.data.objects.MyPlaylistsCache
 import yos.music.player.data.objects.PlaylistCoverCache
 import yos.music.player.data.repositories.KugouPlaylist
+import yos.music.player.data.repositories.FavoriteRepository
 import yos.music.player.data.repositories.PlaylistTrackOrder
 import yos.music.player.data.repositories.playlistSourceIdentity
 import yos.music.player.ui.UI
@@ -131,7 +132,7 @@ import yos.music.player.ui.pages.library.DetailHeroMetaLine
 import yos.music.player.ui.pages.library.DetailHeroTitle
 import yos.music.player.ui.pages.library.DetailIntro
 import yos.music.player.ui.pages.library.DetailSongRowWide
-import yos.music.player.ui.pages.library.DetailSortMenuItems
+import yos.music.player.ui.pages.library.detailSortMenuItems
 import yos.music.player.ui.pages.library.DetailTintedDivider
 import yos.music.player.ui.pages.library.FullScreenDetailScaffold
 import yos.music.player.ui.pages.library.MusicList
@@ -145,8 +146,6 @@ import yos.music.player.ui.widgets.basic.coverScrollMotion
 import yos.music.player.ui.widgets.basic.coverTitleFade
 import yos.music.player.ui.widgets.basic.rememberCoverScrollMotion
 import yos.music.player.ui.widgets.basic.LocalTitleOverlayHost
-import yos.music.player.ui.widgets.basic.LocalTitleBarAccentTint
-import yos.music.player.ui.widgets.basic.LocalTitlePageBackdrop
 import yos.music.player.ui.widgets.basic.LocalTitlePageColor
 import yos.music.player.ui.widgets.basic.enterCoverCorner
 import yos.music.player.ui.widgets.basic.DetailSongsSkeleton
@@ -165,13 +164,10 @@ import yos.music.player.ui.widgets.basic.rememberContentFadeAlpha
 import yos.music.player.ui.widgets.basic.rememberIndexScrollOffsetPx
 import yos.music.player.ui.widgets.basic.rememberShowSmallTitle
 import yos.music.player.ui.widgets.basic.rememberSkeletonShimmerForPage
-import yos.music.player.ui.widgets.basic.rememberTitleBackdrop
 import yos.music.player.ui.widgets.basic.scrollToIndexedItem
-import com.kyant.backdrop.backdrops.layerBackdrop
 import yos.music.player.ui.widgets.effects.ShadowType
-import yos.music.player.ui.widgets.dropdown.LiquidGlassDropdownMenuItem
-import yos.music.player.ui.widgets.dropdown.isDropdownDarkTheme
-import yos.music.player.ui.widgets.dropdown.TitleBarGlassMenu
+import yos.music.player.ui.widgets.dropdown.GlassSelectionMenuItem
+import yos.music.player.ui.widgets.dropdown.GlassSelectionMenuButton
 import yos.music.player.ui.widgets.mochi.IndexedListResult
 import yos.music.player.ui.widgets.mochi.MochiIndexBar
 import yos.music.player.ui.widgets.mochi.MochiRefreshIndicator
@@ -190,7 +186,11 @@ import yos.music.player.ui.navigation.popBackStackSafely
  * 「N 首 · PLAYLIST」meta 行 + 随机/播放/添加歌曲圆钮 + 可展开简介 → 序号式歌曲行
  * （无封面小图）→ 末尾「N 首歌曲, 约 M 分钟」统计行；顶栏随底色着色、底栏遮罩同色。
  */
-@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
+@OptIn(
+    ExperimentalSharedTransitionApi::class,
+    ExperimentalMaterial3Api::class,
+    ExperimentalFoundationApi::class,
+)
 @Composable
 fun OnlinePlaylistDetail(
     navController: NavController,
@@ -253,6 +253,7 @@ fun OnlinePlaylistDetail(
     val refreshing = remember("OnlinePlaylistDetail_refreshing") { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val isDark = isFlamingoInDarkMode()
     val pageTransition = LocalPageTransitionState.current
     val accountUserid = KugouAccountState.userid
     val selectionAccount = remember(playlistId) { accountUserid }
@@ -272,6 +273,18 @@ fun OnlinePlaylistDetail(
     val collected = sourceGid?.let(CollectedPlaylistsObject::contains) == true ||
         (userEntry.value?.isCollectedPlaylist == true &&
             (!CollectedPlaylistsObject.loaded.value || sourceGid == null))
+    // 「我喜欢」：收藏集合类歌单，歌曲的移除语义 = 取消喜爱。只按 is_def==2 / 已缓存的系统喜爱 id 判定，
+    // 不按名字匹配，避免同名歌单误判。
+    val isFavoritePlaylist = source == PlaylistSelection.Source.User && (
+        KugouRepository.isMyFavoritePlaylistId(playlistId) ||
+            userEntry.value?.isDef == 2
+    )
+    // 右上「更多」里的收藏项只对真正可收藏的歌单显示：推荐/精选（非自己的）与已收藏的他人歌单。
+    // 「我喜欢」与自己建的所有歌单收藏了也没反应，属于死项，直接隐藏。
+    val showCollectItem = !isOwnPublicPlaylist && !isFavoritePlaylist && (
+        source == PlaylistSelection.Source.Recommend ||
+            userEntry.value?.isCollectedPlaylist == true
+    )
     val collectBusy = remember(playlistId, accountUserid) { mutableStateOf(false) }
     val collectionBusy = collectBusy.value ||
         (sourceGid != null && sourceGid in CollectedPlaylistsObject.busy.value)
@@ -367,14 +380,28 @@ fun OnlinePlaylistDetail(
     val showAddDialog = remember("OnlinePlaylistDetail_add") { mutableStateOf(false) }
     val removeTarget = remember("OnlinePlaylistDetail_remove") { mutableStateOf<KugouPlaylistTrack?>(null) }
     val removeBusy = remember(playlistId, accountUserid) { mutableStateOf(false) }
+    // 「我喜欢」页长按确认：取消喜爱（语义与「从歌单移除」不同，独立状态）
+    val unfavoriteTarget = remember("OnlinePlaylistDetail_unfavorite") { mutableStateOf<KugouPlaylistTrack?>(null) }
+    val unfavoriteBusy = remember(playlistId, accountUserid) { mutableStateOf(false) }
     LaunchedEffect(accountUserid, editAllowed) {
         showAddDialog.value = false
         removeTarget.value = null
+    }
+    LaunchedEffect(accountUserid, isFavoritePlaylist) {
+        unfavoriteTarget.value = null
     }
     // 编辑权限对确认弹层与写操作共同生效。
     val removeAt: ((Int) -> Unit)? = if (editAllowed && !removeBusy.value) {
         { index -> removeTarget.value = displayTracks.getOrNull(index) }
     } else null
+    // 长按行：普通歌单弹「从歌单移除」确认，「我喜欢」弹「取消喜爱」确认
+    val longPressAt: ((Int) -> Unit)? = if (isFavoritePlaylist) {
+        { index ->
+            if (!unfavoriteBusy.value) unfavoriteTarget.value = displayTracks.getOrNull(index)
+        }
+    } else removeAt
+    // 行尾三竖点菜单里的「从歌单移除」：「我喜欢」页只保留顶排「喜爱 / 取消喜爱」，这一行隐藏
+    val menuDeleteAt: ((Int) -> Unit)? = if (isFavoritePlaylist) null else removeAt
     val mochiToast = LocalMochiToast.current
     val pendingRemovals = remember(playlistId, accountUserid) {
         mutableMapOf<String, Pair<Job, suspend () -> Unit>>()
@@ -390,6 +417,23 @@ fun OnlinePlaylistDetail(
                     flushScope.launch { commit() }
                 }
             }
+        }
+    }
+
+    // 曲目已从歌单/喜爱列表移除后的本地收尾：列表、空态、缓存与封面一并更新
+    fun applyTrackRemovedLocally(target: KugouPlaylistTrack) {
+        tracks.value = tracks.value.filter { it.hash != target.hash }
+        status.value = if (tracks.value.isEmpty()) "empty" else "ok"
+        if (tracks.value.isNotEmpty()) {
+            val snapshotTracks = tracks.value
+            scope.launch(Dispatchers.IO) {
+                OnlinePlaylistCache.write(context, pageCacheKey, snapshotTracks)
+            }
+        }
+        PlaylistCoverCache.invalidate(playlistId.orEmpty())
+        val currentEntry = userEntry.value
+        if (currentEntry == null || (currentEntry.usesTrackCover && !currentEntry.isCustomPic)) {
+            coverState.value = PlaylistTrackOrder.newestCover(tracks.value).orEmpty()
         }
     }
 
@@ -411,19 +455,7 @@ fun OnlinePlaylistDetail(
                         if (entry != null) {
                             pendingEntry.value = PendingPlaylistStore.get(entry.localId)
                         } else {
-                            tracks.value = tracks.value.filter { it.hash != target.hash }
-                            status.value = if (tracks.value.isEmpty()) "empty" else "ok"
-                            if (tracks.value.isNotEmpty()) {
-                                val snapshotTracks = tracks.value
-                                scope.launch(Dispatchers.IO) {
-                                    OnlinePlaylistCache.write(context, pageCacheKey, snapshotTracks)
-                                }
-                            }
-                            PlaylistCoverCache.invalidate(playlistId.orEmpty())
-                            val currentEntry = userEntry.value
-                            if (currentEntry == null || (currentEntry.usesTrackCover && !currentEntry.isCustomPic)) {
-                                coverState.value = PlaylistTrackOrder.newestCover(tracks.value).orEmpty()
-                            }
+                            applyTrackRemovedLocally(target)
                         }
                         hiddenSwipeHashes.remove(target.hash)
                         KugouSyncCoordinator.notifyPlaylistsChanged()
@@ -468,9 +500,70 @@ fun OnlinePlaylistDetail(
             },
         )
     }
+
+    // 「我喜欢」页左滑：取消喜爱。沿用移除的「行先收起 + 3.8s 延迟提交 + 撤销原位恢复」节奏，
+    // 提交时调 FavoriteRepository.removeFavorite（成功会发出喜爱变更信号，其它页面同步刷新）。
+    fun performSwipeUnfavorite(target: KugouPlaylistTrack) {
+        if (!isFavoritePlaylist || accountUserid != KugouAccountState.userid) return
+        if (target.hash !in hiddenSwipeHashes) {
+            hiddenSwipeHashes.add(target.hash)
+        }
+        val song = KugouRepository.toDisplayMediaItem(target)
+        val commitLambda: suspend () -> Unit = {
+            val result = FavoriteRepository.removeFavorite(song)
+            if (accountUserid == KugouAccountState.userid) {
+                result
+                    .onSuccess {
+                        applyTrackRemovedLocally(target)
+                        hiddenSwipeHashes.remove(target.hash)
+                    }
+                    .onFailure { e ->
+                        hiddenSwipeHashes.remove(target.hash)
+                        mochiToast?.show(
+                            title = e.message ?: context.getString(R.string.song_menu_favorite_failed),
+                            subtitle = target.name,
+                        )
+                    }
+            }
+        }
+        pendingRemovals.remove(target.hash)?.first?.cancel()
+        val delayJob = scope.launch {
+            delay(3800L)
+            pendingRemovals.remove(target.hash)
+            commitLambda()
+        }
+        pendingRemovals[target.hash] = delayJob to commitLambda
+
+        mochiToast?.show(
+            title = context.getString(R.string.swipe_toast_unfavorited),
+            subtitle = target.name,
+            icon = { _ ->
+                Icon(
+                    painter = painterResource(R.drawable.ic_song_menu_star_outline),
+                    contentDescription = null,
+                    tint = if (isDark) Color(0xFFFF453A) else Color(0xFFFF3B30),
+                    modifier = Modifier.size(19.dp),
+                )
+            },
+            durationMillis = 3600L,
+            actionLabel = context.getString(R.string.swipe_action_undo),
+            onAction = {
+                pendingRemovals.remove(target.hash)?.first?.cancel()
+                hiddenSwipeHashes.remove(target.hash)
+                mochiToast?.show(
+                    title = context.getString(R.string.swipe_toast_undone),
+                    subtitle = target.name,
+                )
+            },
+        )
+    }
     val swipeRemoveTrack: ((KugouPlaylistTrack) -> Unit)? = if (editAllowed && !removeBusy.value) {
         { target -> performSwipeRemove(target) }
     } else null
+    val swipeUnfavoriteTrack: ((KugouPlaylistTrack) -> Unit)? =
+        if (isFavoritePlaylist && !unfavoriteBusy.value) {
+            { target -> performSwipeUnfavorite(target) }
+        } else null
 
     // ---------- 页内搜索（所有在线歌单） ----------
     // 只是把操作行右侧那颗圆钮形变成输入框，输入内容**直接过滤列表本身**：
@@ -751,7 +844,11 @@ fun OnlinePlaylistDetail(
         val list = currentQueue()
         if (index !in list.indices) return
         scope.launch(Dispatchers.IO) {
-            MediaController.prepare(list[index], list)
+            MediaController.prepare(
+                list[index],
+                list,
+                queueTitle = userEntry.value?.name?.takeIf { it.isNotBlank() } ?: selected.name,
+            )
         }
     }
 
@@ -833,9 +930,14 @@ fun OnlinePlaylistDetail(
     )
     val pageGradient = LocalPageGradient.current
     val useTrackGradient = pageGradient != null && SettingsLibrary.TrackBackdropGradient
-    val isDark = isFlamingoInDarkMode()
 
-    val state = rememberLazyListState()
+    // Keep a small set of rows composed just outside the viewport. Detail rows contain
+    // a swipe gesture layer and a cached cover request; composing them during a fast fling
+    // makes the first frame at the edge compete with scrolling. The cache is bounded so
+    // long playlists do not turn into a fully composed column.
+    val state = rememberLazyListState(
+        cacheWindow = remember { LazyLayoutCacheWindow(ahead = 320.dp, behind = 320.dp) }
+    )
     val topBarHeightPx = rememberIndexScrollOffsetPx()
     val refresh = rememberMochiRefreshState(refreshing.value) { refreshFromPull() }
     val menuOpen = remember("OnlinePlaylistDetail_menu") { mutableStateOf(false) }
@@ -889,69 +991,62 @@ fun OnlinePlaylistDetail(
         pageGradient = pageGradient,
         refreshState = refresh,
         rightBarIcon = {
-            val contentColor = LocalContentColor.current
-            TitleBarGlassMenu(
+            val sortItems = detailSortMenuItems(
+                sortOptions = listOf(
+                    SettingsLibrary.PlaylistDetailSortEnum.DEFAULT.ordinal to stringResource(id = R.string.list_sort_default),
+                    SettingsLibrary.PlaylistDetailSortEnum.NAME.ordinal to stringResource(id = R.string.normal_button_sort_by_name),
+                    SettingsLibrary.PlaylistDetailSortEnum.ARTIST.ordinal to stringResource(id = R.string.normal_button_sort_by_artist),
+                ),
+                selectedSort = SettingsLibrary.OnlinePlaylistDetailSort,
+                onSelectSort = { SettingsLibrary.OnlinePlaylistDetailSort = it },
+                descending = SettingsLibrary.OnlinePlaylistDetailDescending,
+                onSelectDescending = { SettingsLibrary.OnlinePlaylistDetailDescending = it },
+            )
+            val items = buildList {
+                if (editAllowed) {
+                    add(
+                        GlassSelectionMenuItem(
+                            title = stringResource(id = R.string.online_playlist_add_songs),
+                            icon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_song_menu_plus_circle),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = LocalGlassColors.current.content,
+                                )
+                            },
+                        ) { showAddDialog.value = true }
+                    )
+                }
+                if (showCollectItem) {
+                    add(
+                        GlassSelectionMenuItem(
+                            title = stringResource(
+                                id = if (collected) R.string.playlist_collect_remove
+                                else R.string.playlist_collect_add
+                            ),
+                            icon = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (collected) R.drawable.ic_song_menu_star
+                                        else R.drawable.ic_song_menu_star_outline
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = LocalGlassColors.current.content,
+                                )
+                            },
+                        ) { toggleCollect() }
+                    )
+                }
+                addAll(sortItems)
+            }
+            GlassSelectionMenuButton(
                 expanded = menuOpen.value,
                 onExpand = { menuOpen.value = true },
                 onDismiss = { menuOpen.value = false },
-                triggerIcon = Icons.Rounded.MoreHoriz,
-                modifier = Modifier.padding(end = 10.dp),
-                contentColor = contentColor,
-                idleIconTint = contentColor,
-            ) {
-                if (editAllowed) {
-                    LiquidGlassDropdownMenuItem(
-                        text = stringResource(id = R.string.online_playlist_add_songs),
-                        onClick = {
-                            showAddDialog.value = true
-                            menuOpen.value = false
-                        },
-                        icon = {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_song_menu_plus_circle),
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = playlistMenuTextColor()
-                            )
-                        },
-                    )
-                    PlaylistMenuItemDivider()
-                }
-                LiquidGlassDropdownMenuItem(
-                    text = stringResource(
-                        id = if (collected) R.string.album_more_collected
-                        else R.string.album_more_collect
-                    ),
-                    onClick = {
-                        toggleCollect()
-                        menuOpen.value = false
-                    },
-                    icon = {
-                        Icon(
-                            painter = painterResource(
-                                id = if (collected) R.drawable.ic_song_menu_star
-                                else R.drawable.ic_song_menu_star_outline
-                            ),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = playlistMenuTextColor()
-                        )
-                    },
-                )
-                PlaylistMenuItemDivider()
-                DetailSortMenuItems(
-                    sortOptions = listOf(
-                        SettingsLibrary.PlaylistDetailSortEnum.DEFAULT.ordinal to stringResource(id = R.string.list_sort_default),
-                        SettingsLibrary.PlaylistDetailSortEnum.NAME.ordinal to stringResource(id = R.string.normal_button_sort_by_name),
-                        SettingsLibrary.PlaylistDetailSortEnum.ARTIST.ordinal to stringResource(id = R.string.normal_button_sort_by_artist),
-                    ),
-                    selectedSort = SettingsLibrary.OnlinePlaylistDetailSort,
-                    onSelectSort = { SettingsLibrary.OnlinePlaylistDetailSort = it },
-                    descending = SettingsLibrary.OnlinePlaylistDetailDescending,
-                    onSelectDescending = { SettingsLibrary.OnlinePlaylistDetailDescending = it },
-                    divider = { PlaylistMenuItemDivider() },
-                )
-            }
+                items = items,
+            )
         },
         overlayContent = {
             if (showIndexBar) {
@@ -1196,8 +1291,10 @@ fun OnlinePlaylistDetail(
                 }
             }
 
-            val effectiveShowFavoriteStar = showFavoriteStar &&
-                !(source == PlaylistSelection.Source.User && KugouRepository.isMyFavoritePlaylistId(playlistId))
+            val effectiveShowFavoriteStar = showFavoriteStar && !isFavoritePlaylist
+            val rowSwipeAction: ((KugouPlaylistTrack) -> Unit)? =
+                if (isFavoritePlaylist) swipeUnfavoriteTrack else swipeRemoveTrack
+            val rowSwipeLeftEnabled = rowSwipeAction != null
 
             itemsIndexed(
                 visibleTracks,
@@ -1207,49 +1304,48 @@ fun OnlinePlaylistDetail(
                 val sortedIndex = pair.first
                 val originalIndex = pair.second.first
                 val track = pair.second.second
-                key(visibleKeys.getOrElse(index) { "oob_$index" }) {
-                    Box(
-                        Modifier
-                            .animateItem(fadeInSpec = null, fadeOutSpec = null)
-                            .graphicsLayer {
-                                compositingStrategy = CompositingStrategy.ModulateAlpha
-                                alpha = contentAlpha()
-                            }
-                    ) {
-                        if (isWideScreen) {
-                            DetailSongRowWide(
-                                music = KugouRepository.toDisplayMediaItem(track),
-                                onDelete = removeAt?.let { cb -> { cb(originalIndex) } },
-                                enableSwipeRight = true,
-                                enableSwipeLeft = swipeRemoveTrack != null,
-                                onSwipeRemove = swipeRemoveTrack?.let { cb -> { cb(track) } },
-                                showFavoriteStar = effectiveShowFavoriteStar,
-                            ) {
-                                playAt(sortedIndex)
-                            }
-                        } else {
-                            MusicList(
-                                music = KugouRepository.toDisplayMediaItem(track),
-                                itemClick = { playAt(sortedIndex) },
-                                onLongClick = removeAt?.let { cb -> { cb(originalIndex) } },
-                                enableSwipeRight = true,
-                                enableSwipeLeft = swipeRemoveTrack != null,
-                                onSwipeRemove = swipeRemoveTrack?.let { cb -> { cb(track) } },
-                                showFavoriteStar = effectiveShowFavoriteStar,
-                            )
+                Box(
+                    Modifier
+                        .animateItem(fadeInSpec = null, fadeOutSpec = null)
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                            alpha = contentAlpha()
                         }
+                ) {
+                    if (isWideScreen) {
+                        DetailSongRowWide(
+                            music = remember(track) { KugouRepository.toDisplayMediaItem(track) },
+                            onDelete = menuDeleteAt?.let { cb -> { cb(originalIndex) } },
+                            enableSwipeRight = true,
+                            enableSwipeLeft = rowSwipeLeftEnabled,
+                            onSwipeRemove = rowSwipeAction?.let { cb -> { cb(track) } },
+                            swipeUnfavoriteRemove = isFavoritePlaylist,
+                            showFavoriteStar = effectiveShowFavoriteStar,
+                        ) {
+                            playAt(sortedIndex)
+                        }
+                    } else {
+                        MusicList(
+                            music = remember(track) { KugouRepository.toDisplayMediaItem(track) },
+                            itemClick = { playAt(sortedIndex) },
+                            onLongClick = longPressAt?.let { cb -> { cb(originalIndex) } },
+                            onMenuDelete = menuDeleteAt?.let { cb -> { cb(originalIndex) } },
+                            enableSwipeRight = true,
+                            enableSwipeLeft = rowSwipeLeftEnabled,
+                            onSwipeRemove = rowSwipeAction?.let { cb -> { cb(track) } },
+                            swipeUnfavoriteRemove = isFavoritePlaylist,
+                            showFavoriteStar = effectiveShowFavoriteStar,
+                        )
                     }
                 }
 
-                key("divider_$index") {
-                    if (index < visibleTracks.size - 1) {
-                        DetailTintedDivider(
-                            colors = colors,
-                            useTrackGradient = useTrackGradient,
-                            startPadding = 88.dp,
-                            endPadding = 16.dp,
-                        )
-                    }
+                if (index < visibleTracks.size - 1) {
+                    DetailTintedDivider(
+                        colors = colors,
+                        useTrackGradient = useTrackGradient,
+                        startPadding = 88.dp,
+                        endPadding = 16.dp,
+                    )
                 }
             }
 
@@ -1341,6 +1437,45 @@ fun OnlinePlaylistDetail(
         )
     }
 
+    // 取消喜爱确认弹层（「我喜欢」页长按歌曲行触发）：立即提交、不给撤销
+    unfavoriteTarget.value?.takeIf { isFavoritePlaylist }?.let { target ->
+        SonifyDialog(
+            onDismissRequest = { if (!unfavoriteBusy.value) unfavoriteTarget.value = null },
+            title = stringResource(id = R.string.song_menu_unfavorite),
+            message = stringResource(id = R.string.playlist_unfavorite_confirm, target.name),
+            positiveContent = stringResource(id = R.string.common_ok),
+            onPositive = {
+                if (unfavoriteBusy.value || accountUserid != KugouAccountState.userid) return@SonifyDialog
+                unfavoriteBusy.value = true
+                val t = target
+                scope.launch {
+                    val result = FavoriteRepository.removeFavorite(KugouRepository.toDisplayMediaItem(t))
+                    if (accountUserid != KugouAccountState.userid) return@launch
+                    unfavoriteBusy.value = false
+                    unfavoriteTarget.value = null
+                    result
+                        .onSuccess {
+                            applyTrackRemovedLocally(t)
+                            hiddenSwipeHashes.remove(t.hash)
+                        }
+                        .onFailure { e ->
+                            mochiToast?.show(
+                                title = e.message ?: context.getString(R.string.song_menu_favorite_failed),
+                                subtitle = t.name,
+                            )
+                        }
+                }
+            },
+            negativeContent = stringResource(id = R.string.common_cancel),
+            onNegative = { unfavoriteTarget.value = null },
+            destructive = true,
+            positiveEnabled = !unfavoriteBusy.value,
+            negativeEnabled = !unfavoriteBusy.value,
+            dismissEnabled = !unfavoriteBusy.value,
+            closeOnPositive = false
+        )
+    }
+
     // 添加歌曲弹层（搜索 → 点按加入歌单；挂起歌单先进同步队列）
     if (showAddDialog.value && editAllowed) {
         AddSongsDialog(
@@ -1357,7 +1492,12 @@ fun OnlinePlaylistDetail(
                         coverUrl = song.artworkUrl.orEmpty()
                     )
                 } else {
-                    KugouRepository.addTracksToPlaylist(playlistId.orEmpty(), song.name, song.hash)
+                    KugouRepository.addTracksToPlaylist(
+                        playlistId.orEmpty(),
+                        song.name,
+                        song.hash,
+                        artist = song.author
+                    )
                 }
                 if (accountUserid != KugouAccountState.userid) return@add result
                 result
@@ -1523,27 +1663,3 @@ private fun AddSongsDialog(
     )
 }
 
-/**
- * 右上菜单内的文字/图标色。
- *
- * 与 `LiquidGlassDropdownMenuItem` 内部同一份推导：菜单是一块独立的玻璃面，
- * 跟随 App 深浅主题，不跟随页面封面色底 —— 否则图标会与菜单文字脱节。
- */
-@Composable
-private fun playlistMenuTextColor(): Color =
-    if (isDropdownDarkTheme()) Color(0xFFE8E4DE) else Color(0xFF1A1A1A)
-
-/**
- * 右上菜单的项间分割线（规格对齐歌曲行「三个点」菜单的 MenuDivider：
- * 0.5dp 细线 + 左右缩进），颜色跟随菜单文字色。
- */
-@Composable
-private fun PlaylistMenuItemDivider() {
-    Spacer(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 22.dp, vertical = 5.dp)
-            .height(0.5.dp)
-            .background(playlistMenuTextColor().copy(alpha = 0.12f))
-    )
-}

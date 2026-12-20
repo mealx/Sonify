@@ -108,6 +108,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import yos.music.player.R
 import yos.music.player.code.utils.others.Vibrator
+import yos.music.player.data.libraries.LocalHeroCardId
 import yos.music.player.data.libraries.YosMediaItem
 import yos.music.player.data.libraries.artistsName
 import yos.music.player.data.libraries.defaultArtistsName
@@ -119,7 +120,9 @@ import yos.music.player.ui.theme.AppAccentColors
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.placeholderMusicArtworkRes
 import yos.music.player.ui.theme.withNight
+import yos.music.player.ui.widgets.basic.SongNameField
 import yos.music.player.ui.widgets.basic.calculateAdaptiveImageLayout
+import yos.music.player.ui.widgets.basic.copySongName
 import yos.music.player.ui.widgets.liquid.claimHorizontalDragGestures
 import yos.music.player.ui.widgets.mochi.MochiActivityIndicator
 import yos.music.player.ui.widgets.mochi.MochiButton
@@ -160,19 +163,25 @@ internal fun isSameLocalSong(song: YosMediaItem, playing: YosMediaItem?): Boolea
 @Composable
 private fun localCardSurfaceColor(): Color {
     val activeGradient = LocalPageGradient.current?.current()
-    val fallback = Color(0xFFF5F5F7) withNight Color(0xFF1C1C1E)
+    val fallback = if (yos.music.player.ui.theme.LocalMonetThemeStatus.current?.isSurfaceTintEnabled == true) {
+        MaterialTheme.colorScheme.onSecondary
+    } else {
+        Color(0xFFF5F5F7) withNight Color(0xFF1C1C1E)
+    }
     return activeGradient?.cardSurface ?: fallback
 }
 
 /**
  * 本地音乐顶部三功能小组件自适应容器（与在线页 [LibraryHeroWidgetRail] 同构同高 176dp）：
- * - 宽屏（>= 600dp）：三卡并排占满屏幕宽度；
- * - 手机（< 600dp）：HorizontalPager 单屏完整展示一张，下方悬浮灵动指示点。
+ * - 超宽屏（>= 980dp）：三卡并排占满可用宽度；
+ * - 中宽屏（600dp .. 979dp）：第 1 页并排展示 2 卡，横滑一次进入第 2 页查看独占全宽的第 3 卡；
+ * - 窄屏（< 600dp）：HorizontalPager 单屏完整展示一张，下方悬浮灵动指示点。
  */
 @Composable
 fun LocalLibraryHeroWidgetRail(
     containerWidth: Dp,
     pagerState: PagerState,
+    cardOrder: List<LocalHeroCardId> = LocalHeroCardId.entries.toList(),
     dailySongs: List<YosMediaItem>,
     roamSongs: List<YosMediaItem>,
     roamIndex: Int,
@@ -191,19 +200,18 @@ fun LocalLibraryHeroWidgetRail(
     onPlayRecentAddedToggle: () -> Unit,
     onPlayRecentAddedAt: (Int) -> Unit,
 ) {
-    val isWide = containerWidth >= 600.dp
+    val layout = remember(containerWidth, cardOrder.size) {
+        resolveHeroRailLayout(containerWidth, cardOrder.size)
+    }
     val isCompactPhone = containerWidth < 370.dp
 
-    if (isWide) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            LocalDailyRecommendWidgetCard(
-                modifier = Modifier.weight(1f),
-                isCompactPhone = false,
+    @Composable
+    fun RenderLocalHeroCard(cardId: LocalHeroCardId, cardWidth: Dp, modifier: Modifier) {
+        when (cardId) {
+            LocalHeroCardId.LocalDaily -> LocalDailyRecommendWidgetCard(
+                modifier = modifier,
+                isCompactPhone = isCompactPhone,
+                cardWidth = cardWidth,
                 dailySongs = dailySongs,
                 nowPlayingProvider = nowPlayingProvider,
                 isGlobalPlayingProvider = isGlobalPlayingProvider,
@@ -211,9 +219,10 @@ fun LocalLibraryHeroWidgetRail(
                 onPlaySongAt = onPlayDailySongAt,
                 onOpenDetail = onOpenDailyDetail
             )
-            LocalRoamGalleryWidgetCard(
-                modifier = Modifier.weight(1f),
-                isCompactPhone = false,
+            LocalHeroCardId.LocalRoam -> LocalRoamGalleryWidgetCard(
+                modifier = modifier,
+                isCompactPhone = isCompactPhone,
+                cardWidth = cardWidth,
                 roamSongs = roamSongs,
                 roamIndex = roamIndex,
                 nowPlayingProvider = nowPlayingProvider,
@@ -223,9 +232,10 @@ fun LocalLibraryHeroWidgetRail(
                 onShuffleRoam = onShuffleRoam,
                 onOpenAllSongs = onOpenAllSongs
             )
-            LocalRecentAddedWidgetCard(
-                modifier = Modifier.weight(1f),
-                isCompactPhone = false,
+            LocalHeroCardId.RecentAdded -> LocalRecentAddedWidgetCard(
+                modifier = modifier,
+                isCompactPhone = isCompactPhone,
+                cardWidth = cardWidth,
                 recentAddedSongs = recentAddedSongs,
                 totalSongCount = totalSongCount,
                 totalAlbumCount = totalAlbumCount,
@@ -236,51 +246,70 @@ fun LocalLibraryHeroWidgetRail(
                 onOpenAllSongs = onOpenAllSongs
             )
         }
+    }
+
+    if (layout.mode == HeroRailLayoutMode.InlineRow) {
+        val cardWidth = resolveHeroCardWidth(containerWidth, cardOrder.size)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = HeroRailHorizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(HeroRailCardSpacing)
+        ) {
+            cardOrder.forEach { cardId ->
+                RenderLocalHeroCard(
+                    cardId = cardId,
+                    cardWidth = cardWidth,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     } else {
+        val pageChunks = remember(cardOrder, layout.cardsPerPage) {
+            cardOrder.chunked(layout.cardsPerPage)
+        }
+        LaunchedEffect(pageChunks.size) {
+            if (pageChunks.isNotEmpty() && pagerState.currentPage >= pageChunks.size) {
+                pagerState.scrollToPage(pageChunks.lastIndex)
+            }
+        }
+        val pageSpacing = if (layout.cardsPerPage > 1) HeroRailCardSpacing else 12.dp
+
         Layout(
             content = {
                 HorizontalPager(
                     state = pagerState,
+                    key = { page ->
+                        val chunk = pageChunks.getOrElse(page) { emptyList() }
+                        "${layout.mode.name}_${chunk.joinToString("_") { it.key }}"
+                    },
                     pageSize = PageSize.Fill,
-                    pageSpacing = 12.dp,
-                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    pageSpacing = pageSpacing,
+                    contentPadding = PaddingValues(horizontal = HeroRailHorizontalPadding),
                     modifier = Modifier.fillMaxWidth()
                 ) { page ->
-                    when (page) {
-                        0 -> LocalDailyRecommendWidgetCard(
+                    val chunk = pageChunks.getOrNull(page).orEmpty()
+                    if (chunk.size == 1) {
+                        val fullCardWidth = resolveHeroCardWidth(containerWidth, 1)
+                        RenderLocalHeroCard(
+                            cardId = chunk[0],
+                            cardWidth = fullCardWidth,
                             modifier = Modifier.fillMaxWidth(),
-                            isCompactPhone = isCompactPhone,
-                            dailySongs = dailySongs,
-                            nowPlayingProvider = nowPlayingProvider,
-                            isGlobalPlayingProvider = isGlobalPlayingProvider,
-                            onPlayToggle = onPlayDailyToggle,
-                            onPlaySongAt = onPlayDailySongAt,
-                            onOpenDetail = onOpenDailyDetail
                         )
-                        1 -> LocalRoamGalleryWidgetCard(
+                    } else if (chunk.isNotEmpty()) {
+                        val rowCardWidth = resolveHeroCardWidth(containerWidth, chunk.size)
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            isCompactPhone = isCompactPhone,
-                            roamSongs = roamSongs,
-                            roamIndex = roamIndex,
-                            nowPlayingProvider = nowPlayingProvider,
-                            isGlobalPlayingProvider = isGlobalPlayingProvider,
-                            onSwitchRoam = onSwitchRoam,
-                            onPlayCurrentToggle = onPlayCurrentRoamToggle,
-                            onShuffleRoam = onShuffleRoam,
-                            onOpenAllSongs = onOpenAllSongs
-                        )
-                        else -> LocalRecentAddedWidgetCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            isCompactPhone = isCompactPhone,
-                            recentAddedSongs = recentAddedSongs,
-                            totalSongCount = totalSongCount,
-                            totalAlbumCount = totalAlbumCount,
-                            nowPlayingProvider = nowPlayingProvider,
-                            isGlobalPlayingProvider = isGlobalPlayingProvider,
-                            onPlayToggle = onPlayRecentAddedToggle,
-                            onPlaySongAt = onPlayRecentAddedAt,
-                            onOpenAllSongs = onOpenAllSongs
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(HeroRailCardSpacing)
+                        ) {
+                            chunk.forEach { cardId ->
+                                RenderLocalHeroCard(
+                                    cardId = cardId,
+                                    cardWidth = rowCardWidth,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -314,6 +343,7 @@ fun LocalLibraryHeroWidgetRail(
 private fun LocalRoamGalleryWidgetCard(
     modifier: Modifier = Modifier,
     isCompactPhone: Boolean,
+    cardWidth: Dp,
     roamSongs: List<YosMediaItem>,
     roamIndex: Int,
     nowPlayingProvider: () -> YosMediaItem?,
@@ -486,7 +516,7 @@ private fun LocalRoamGalleryWidgetCard(
                 }
             }
             .clickable(onClick = onOpenAllSongs)
-            .padding(horizontal = 15.dp)
+            .padding(horizontal = if (cardWidth >= 520.dp) 20.dp else 15.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useCompactStack = isCompactPhone || maxWidth < 310.dp
@@ -951,6 +981,7 @@ private fun LocalRoamCoverStack(
 private fun LocalDailyRecommendWidgetCard(
     modifier: Modifier = Modifier,
     isCompactPhone: Boolean,
+    cardWidth: Dp,
     dailySongs: List<YosMediaItem>,
     nowPlayingProvider: () -> YosMediaItem?,
     isGlobalPlayingProvider: () -> Boolean,
@@ -962,6 +993,7 @@ private fun LocalDailyRecommendWidgetCard(
     LocalTwoColumnSongsWidgetCard(
         modifier = modifier,
         isCompactPhone = isCompactPhone,
+        cardWidth = cardWidth,
         kicker = monthWeekday,
         bigNumber = dayOfMonth,
         title = stringResource(id = R.string.home_everyday_recommend_title),
@@ -983,6 +1015,7 @@ private fun LocalDailyRecommendWidgetCard(
 private fun LocalRecentAddedWidgetCard(
     modifier: Modifier = Modifier,
     isCompactPhone: Boolean,
+    cardWidth: Dp,
     recentAddedSongs: List<YosMediaItem>,
     totalSongCount: Int,
     totalAlbumCount: Int,
@@ -995,6 +1028,7 @@ private fun LocalRecentAddedWidgetCard(
     LocalTwoColumnSongsWidgetCard(
         modifier = modifier,
         isCompactPhone = isCompactPhone,
+        cardWidth = cardWidth,
         kicker = stringResource(id = R.string.library_local_card_kicker),
         bigNumber = totalSongCount.toString(),
         title = stringResource(id = R.string.library_local_recent_added),
@@ -1013,6 +1047,7 @@ private fun LocalRecentAddedWidgetCard(
 private fun LocalTwoColumnSongsWidgetCard(
     modifier: Modifier = Modifier,
     isCompactPhone: Boolean,
+    cardWidth: Dp,
     kicker: String,
     bigNumber: String,
     title: String,
@@ -1029,7 +1064,6 @@ private fun LocalTwoColumnSongsWidgetCard(
     val hairline = libraryHairlineColor()
     val cardShape = remember { ContinuousRoundedRectangle(18.dp) }
     val context = LocalContext.current
-    val density = LocalDensity.current
 
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = AppAccentColors.onPrimaryFor(primary)
@@ -1043,7 +1077,8 @@ private fun LocalTwoColumnSongsWidgetCard(
     val isListActive = nowPlaying != null && songs.any { isSameLocalSong(it, nowPlaying) }
     val isListPlaying = isListActive && isGlobalPlaying
 
-    val pageCount = DailyRecommendPaging.pageCount(songs.size)
+    val listColumns = DailyRecommendPaging.resolveColumns(cardWidth.value, isCompactPhone)
+    val pageCount = DailyRecommendPaging.pageCount(songs.size, listColumns)
     var currentPage by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(pageCount) {
@@ -1178,110 +1213,24 @@ private fun LocalTwoColumnSongsWidgetCard(
                 )
             }
         } else {
-            val pages = remember(pageCount) { (0 until pageCount).toList() }
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(start = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MochiPeerTransition(
-                    targetState = safePage,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    pages = pages,
-                    onPageChange = { target -> switchToPage(target) },
-                    orientation = Orientation.Vertical,
-                    background = Color.Transparent,
-                    backdrop = Color.Transparent,
-                    edgeFadeExtent = 20.dp,
-                    spec = MochiPeerTransitionSpec(),
-                    retainPages = false,
-                ) { page ->
-                    val range = DailyRecommendPaging.pageRange(songs.size, page)
-                    val rowCount = if (range.isEmpty()) 0 else (range.last - range.first + 1)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = 13.dp, bottom = 12.dp)
-                    ) {
-                        for (slot in 0 until DailyRecommendPaging.PAGE_SIZE) {
-                            if (slot < rowCount) {
-                                val globalIdx = range.first + slot
-                                val song = songs[globalIdx]
-                                val isCurrent = isSameLocalSong(song, nowPlaying)
-                                LocalMiniSongRow(
-                                    song = song,
-                                    isCurrent = isCurrent,
-                                    onClick = { onPlaySongAt(globalIdx) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                )
-                            } else {
-                                Spacer(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                )
-                            }
-                            if (slot < DailyRecommendPaging.PAGE_SIZE - 1) {
-                                if (slot < rowCount - 1) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(0.5.dp)
-                                            .background(hairline)
-                                    )
-                                } else {
-                                    Spacer(modifier = Modifier.height(0.5.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (pageCount > 1) {
-                    val trackHeight = 44.dp
-                    val thumbHeight = (trackHeight / pageCount).coerceIn(10.dp, 22.dp)
-                    val thumbProgress by animateFloatAsState(
-                        targetValue = safePage.toFloat() / (pageCount - 1),
-                        animationSpec = MochiSprings.crisp(320),
-                        label = "local_card_page_thumb"
-                    )
-                    val travelPx = with(density) { (trackHeight - thumbHeight).toPx() }
-                    Box(
-                        modifier = Modifier
-                            .width(12.dp)
-                            .fillMaxHeight()
-                            .padding(top = 13.dp, bottom = 12.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { switchToPage((safePage + 1) % pageCount) }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .height(trackHeight)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .offset { IntOffset(0, (travelPx * thumbProgress).roundToInt()) }
-                                    .width(3.dp)
-                                    .height(thumbHeight)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.50f))
-                            )
-                        }
-                    }
-                }
+            HeroCardPagedMultiColumnList(
+                itemCount = songs.size,
+                columns = listColumns,
+                safePage = safePage,
+                pageCount = pageCount,
+                hairline = hairline,
+                thumbLabel = "local_card_page_thumb",
+                onPageChange = { target -> switchToPage(target) },
+                modifier = Modifier.weight(1f),
+            ) { globalIdx, itemModifier ->
+                val song = songs[globalIdx]
+                val isCurrent = isSameLocalSong(song, nowPlaying)
+                LocalMiniSongRow(
+                    song = song,
+                    isCurrent = isCurrent,
+                    onClick = { onPlaySongAt(globalIdx) },
+                    modifier = itemModifier
+                )
             }
         }
     }
@@ -1298,6 +1247,7 @@ private fun LocalMiniSongRow(
     val placeholderRes = placeholderMusicArtworkRes()
     val unknownTitle = defaultTitle
     val unknownArtist = defaultArtistsName
+    val sourceKey = song.mediaId ?: song.uri
 
     Row(
         modifier = modifier
@@ -1328,6 +1278,7 @@ private fun LocalMiniSongRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = song.title?.takeIf { it.isNotBlank() } ?: unknownTitle,
+                modifier = Modifier.copySongName(song.title, SongNameField.Title, onClick, sourceKey = sourceKey),
                 fontSize = 13.sp,
                 lineHeight = 15.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1337,6 +1288,7 @@ private fun LocalMiniSongRow(
             )
             Text(
                 text = song.artists?.takeIf { it.isNotBlank() } ?: unknownArtist,
+                modifier = Modifier.copySongName(song.artists, SongNameField.Artist, onClick, sourceKey = sourceKey),
                 fontSize = 11.sp,
                 lineHeight = 13.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
@@ -1372,6 +1324,14 @@ fun LocalQuickNavPillsRow(
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(9.dp)
     ) {
+        item("pill_playlists") {
+            LocalNavPill(
+                icon = painterResource(id = R.drawable.ic_library_link_icon_playlists),
+                label = stringResource(id = R.string.library_local_playlists_pill),
+                count = playlistCount,
+                onClick = onPlaylistsClick
+            )
+        }
         item("pill_songs") {
             LocalNavPill(
                 icon = painterResource(id = R.drawable.ic_library_link_icon_songs),
@@ -1402,14 +1362,6 @@ fun LocalQuickNavPillsRow(
                 label = stringResource(id = R.string.page_library_artists),
                 count = artistCount,
                 onClick = onArtistsClick
-            )
-        }
-        item("pill_playlists") {
-            LocalNavPill(
-                icon = painterResource(id = R.drawable.ic_library_link_icon_playlists),
-                label = stringResource(id = R.string.page_library_playlists),
-                count = playlistCount,
-                onClick = onPlaylistsClick
             )
         }
     }

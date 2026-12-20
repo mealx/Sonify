@@ -11,9 +11,13 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import yos.music.player.code.utils.player.automix.AutoMixEngine
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import yos.music.player.code.usb.UsbExclusiveController
 import yos.music.player.code.MediaController
+import yos.music.player.code.equalizer.EqualizerRuntime
 import yos.music.player.code.livesort.LiveSortTransitionController
 import yos.music.player.code.utils.others.YosDiagnostics
 import yos.music.player.data.libraries.SettingsLibrary
@@ -24,7 +28,7 @@ import yos.music.player.data.objects.TransitionDisplayMode
  * Automatic crossfade between consecutive tracks.
  *
  * During the ramp the primary player keeps playing the current track (fading out) while the
- * secondary player renders the next track from position zero (fading in). When the ramp ends the
+ * secondary player renders the next track from zero or the AutoMix entry beat. When the ramp ends the
  * audible stream never changes hands: the still-playing secondary is promoted to be the new
  * primary via [onPromote] (MediaSession binding, listeners, audio focus and diagnostics move over
  * to it), and the old primary is released. The secondary carries a clone of the full queue from
@@ -51,6 +55,7 @@ object CrossfadeExo {
     private var targetIndex = C.INDEX_UNSET
     private var startMediaId: String? = null
     private var targetMediaId: String? = null
+    private var preparedEqualizerRevision: Long? = null
     private var windowMs = 0L
     private var rampEndsAt = 0L
     private var tickFailures = 0
@@ -66,8 +71,35 @@ object CrossfadeExo {
     private var smartFullMixMs = 0L
     private var smartContinueRelease = false
 
-    @Volatile
-    private var armingSuspended = false
+    private val suspensionReasons = PlaybackSuspensions()
+    private val armingSuspended: Boolean get() = suspensionReasons.suspended
+
+    private var lastPrimaryEnvelope: Float = 1f
+    private var lastSecondaryEnvelope: Float = 0f
+
+    private var autoMix: AutoMixEngine? = null
+
+    fun isAutoMixing(): Boolean = autoMix?.mixing == true
+
+    fun isTransitionVolumeActive(): Boolean =
+        phase == Phase.CROSSFADE || postReleaseAnim != null || autoMix?.controllingGain == true
+
+    /**
+     * 软件音量在过渡期间变化时，立即按最新主增益重算主/副播放器音量。
+     */
+    fun reapplyMasterGain() {
+        autoMix?.takeIf { it.controllingGain }?.let {
+            it.applyGain()
+            return
+        }
+        val master = AppVolumeController.currentMasterGain()
+        if (phase == Phase.CROSSFADE) {
+            runCatching { primary?.volume = AppVolumePolicy.scaleVolume(lastPrimaryEnvelope, master) }
+            runCatching { secondary?.volume = AppVolumePolicy.scaleVolume(lastSecondaryEnvelope, master) }
+        } else if (postReleaseAnim != null) {
+            runCatching { primary?.volume = AppVolumePolicy.scaleVolume(lastPrimaryEnvelope, master) }
+        }
+    }
 
     fun attach(
         primary: ExoPlayer,
@@ -96,7 +128,9 @@ object CrossfadeExo {
         }
     }
 
-    fun release() {
+    fun release(preserveSuspensions: Boolean = false) {
+        autoMix?.release()
+        autoMix = null
         handler.removeCallbacks(tickRunnable)
         rampAnim?.cancel()
         rampAnim = null
@@ -108,7 +142,7 @@ object CrossfadeExo {
         onPromote = null
         runCatching { secondary?.release() }
         secondary = null
-        armingSuspended = false
+        if (!preserveSuspensions) suspensionReasons.clear()
         disarmedIndex = C.INDEX_UNSET
         disarmedUntilMs = 0L
         toIdle()
@@ -116,12 +150,12 @@ object CrossfadeExo {
     }
 
     fun abort(reason: String) {
-        if (phase == Phase.IDLE && postReleaseAnim == null) return
         if (Looper.myLooper() == Looper.getMainLooper()) abortNow(reason)
         else handler.post { abortNow(reason) }
     }
 
     private fun abortNow(reason: String) {
+        autoMix?.reset()
         if (phase == Phase.IDLE) {
             if (postReleaseAnim != null) {
                 val restoreVol = reason != "paused"
@@ -140,21 +174,19 @@ object CrossfadeExo {
     }
 
     fun suspend(reason: String) {
-        if (armingSuspended) return
-        armingSuspended = true
+        if (!suspensionReasons.add(reason)) return
         YosDiagnostics.log("XFADE_SUSPEND", "why" to reason)
         abort("suspended_$reason")
     }
 
     fun resume(reason: String) {
-        if (!armingSuspended) return
-        armingSuspended = false
+        if (!suspensionReasons.remove(reason)) return
         YosDiagnostics.log("XFADE_RESUME", "why" to reason)
     }
 
     private val tickRunnable = object : Runnable {
         override fun run() {
-            handler.postDelayed(this, TICK_MS)
+            handler.postDelayed(this, autoMix?.intervalMs ?: TICK_MS)
             runCatching { step() }.onSuccess { tickFailures = 0 }.onFailure { error ->
                 if (tickFailures == 0) {
                     YosDiagnostics.log("XFADE_TICK_FAIL", "err" to error.toString())
@@ -170,6 +202,23 @@ object CrossfadeExo {
 
     private fun step() {
         val p = primary ?: return
+        if (UsbExclusiveController.enabled || armingSuspended) {
+            if (phase != Phase.IDLE || autoMix != null || postReleaseAnim != null) abortNow("output_suspended")
+            return
+        }
+        if (SettingsLibrary.CrossfadeEnabled && !armingSuspended &&
+            SettingsLibrary.CrossfadeMode == SettingsLibrary.CROSSFADE_MODE_AUTOMIX
+        ) {
+            if (phase != Phase.IDLE || postReleaseAnim != null) abortNow("mode_changed")
+            val context = MediaController.appContext ?: return
+            val engine = autoMix ?: AutoMixEngine(context, ::ensureSecondary, ::promote) { active ->
+                setTransitionDisplayMode(if (active) TransitionDisplayMode.AUTOMIX else null)
+            }.also { autoMix = it }
+            engine.step(p)
+            return
+        }
+        autoMix?.release()
+        autoMix = null
         if (phase != Phase.IDLE && !SettingsLibrary.CrossfadeEnabled) {
             abort("setting_off")
             return
@@ -192,6 +241,9 @@ object CrossfadeExo {
 
     private fun armIfDue(p: ExoPlayer) {
         if (!SettingsLibrary.CrossfadeEnabled || armingSuspended || !p.isPlaying) return
+        if (equalizerPrefetchAction(null, EqualizerRuntime.revision, EqualizerRuntime.isStable(), false) !=
+            EqualizerPrefetchAction.PREPARE
+        ) return
         if (!p.hasNextMediaItem()) return
         if (p.repeatMode == Player.REPEAT_MODE_ONE) return
         val next = p.getNextMediaItemIndex()
@@ -272,6 +324,7 @@ object CrossfadeExo {
                 C.TIME_UNSET,
                 smartMode,
             )
+            preparedEqualizerRevision = EqualizerRuntime.revision
             s.prepare()
         }.onFailure {
             abort("secondary_prepare")
@@ -290,6 +343,16 @@ object CrossfadeExo {
     private fun prefetchStep(p: ExoPlayer, s: ExoPlayer) {
         if (primaryTouchedByUser(p)) {
             abort("primary_moved")
+            return
+        }
+        if (equalizerPrefetchAction(
+                preparedEqualizerRevision, EqualizerRuntime.revision, EqualizerRuntime.isStable(), false,
+            ) == EqualizerPrefetchAction.DISCARD
+        ) {
+            // This deck is still silent. Reuse it after the gesture settles, without the
+            // playback-failure cooldown that abort() would impose on the current song.
+            stopSecondary()
+            toIdle()
             return
         }
         val remaining = remainingWallMs(p)
@@ -360,8 +423,13 @@ object CrossfadeExo {
                 interpolator = LinearInterpolator()
                 addUpdateListener { animation ->
                     val t = animation.animatedValue as Float
-                    p.volume = CrossfadePolicy.volumeOut(1f, t)
-                    s.volume = CrossfadePolicy.volumeIn(t)
+                    val outEnv = CrossfadePolicy.volumeOut(1f, t)
+                    val inEnv = CrossfadePolicy.volumeIn(t)
+                    lastPrimaryEnvelope = outEnv
+                    lastSecondaryEnvelope = inEnv
+                    val master = AppVolumeController.currentMasterGain()
+                    p.volume = AppVolumePolicy.scaleVolume(outEnv, master)
+                    s.volume = AppVolumePolicy.scaleVolume(inEnv, master)
                 }
                 start()
             }
@@ -403,8 +471,11 @@ object CrossfadeExo {
         )
 
         runCatching {
-            p.volume = initialState.outgoingVolume
-            s.volume = initialState.incomingVolume
+            val master = AppVolumeController.currentMasterGain()
+            lastPrimaryEnvelope = initialState.outgoingVolume
+            lastSecondaryEnvelope = initialState.incomingVolume
+            p.volume = AppVolumePolicy.scaleVolume(lastPrimaryEnvelope, master)
+            s.volume = AppVolumePolicy.scaleVolume(lastSecondaryEnvelope, master)
             LiveSortTransitionController.updateOutgoingEffects(
                 initialState.outgoingDepth,
                 initialState.outgoingReverb,
@@ -438,9 +509,14 @@ object CrossfadeExo {
                     incomingRatio = outRatio,
                     userFxScale = userFxScale,
                 )
-                p.volume = if (p.currentMediaItemIndex != startIndex) 0f else state.outgoingVolume
+                val outEnv = if (p.currentMediaItemIndex != startIndex) 0f else state.outgoingVolume
                 val tailBlend = LiveSortTransitionPolicy.smoothStep(((outRatio - 0.75f) / 0.25f).coerceIn(0f, 1f))
-                s.volume = state.incomingVolume + (1f - state.incomingVolume) * tailBlend
+                val inEnv = (state.incomingVolume + (1f - state.incomingVolume) * tailBlend).coerceIn(0f, 1f)
+                lastPrimaryEnvelope = outEnv
+                lastSecondaryEnvelope = inEnv
+                val master = AppVolumeController.currentMasterGain()
+                p.volume = AppVolumePolicy.scaleVolume(outEnv, master)
+                s.volume = AppVolumePolicy.scaleVolume(inEnv, master)
                 LiveSortTransitionController.updateOutgoingEffects(
                     state.outgoingDepth,
                     state.outgoingReverb,
@@ -491,7 +567,7 @@ object CrossfadeExo {
         promote(p, s)
     }
 
-    private fun promote(p: ExoPlayer, s: ExoPlayer) {
+    private fun promote(p: ExoPlayer, s: ExoPlayer): Boolean {
         val continueRelease = activeSmartMode && smartContinueRelease
         val overlapMs = smartOverlapMs
         val fullMixMs = smartFullMixMs
@@ -504,8 +580,8 @@ object CrossfadeExo {
         runCatching { onPromote?.invoke(s) }.onFailure {
             // 服务事务在会话重绑之前失败：旧主 player 完好，回退硬切。
             p.addListener(primaryListener)
-            abortNow("promote_failed")
-            return
+            if (phase != Phase.IDLE) abortNow("promote_failed")
+            return false
         }
         // The service has swapped everything onto the secondary; it is the primary now.
         secondary = null
@@ -524,7 +600,9 @@ object CrossfadeExo {
                 userFxScale = userFxScale,
             )
         } else {
-            s.volume = 1f
+            lastPrimaryEnvelope = 1f
+            lastSecondaryEnvelope = 0f
+            s.volume = AppVolumeController.currentMasterGain()
             LiveSortTransitionController.resetAllEffects(immediate = false)
             setTransitionDisplayMode(null)
         }
@@ -535,6 +613,7 @@ object CrossfadeExo {
             "pos" to s.currentPosition,
             "postRel" to continueRelease,
         )
+        return true
     }
 
     private fun startPostPromoteRelease(
@@ -575,7 +654,9 @@ object CrossfadeExo {
                 )
                 val tailProgress = ((elapsedMs - fromMs) / remainingReleaseMs.toFloat()).coerceIn(0f, 1f)
                 val tailBlend = LiveSortTransitionPolicy.smoothStep(((tailProgress - 0.65f) / 0.35f).coerceIn(0f, 1f))
-                promoted.volume = (state.incomingVolume + (1f - state.incomingVolume) * tailBlend).coerceIn(0f, 1f)
+                val promotedEnv = (state.incomingVolume + (1f - state.incomingVolume) * tailBlend).coerceIn(0f, 1f)
+                lastPrimaryEnvelope = promotedEnv
+                promoted.volume = AppVolumePolicy.scaleVolume(promotedEnv, AppVolumeController.currentMasterGain())
                 LiveSortTransitionController.updatePromotedEffects(
                     state.incomingDepth,
                     state.incomingReverb,
@@ -596,7 +677,8 @@ object CrossfadeExo {
                         }
                     }
                     if (!cancelled && primary === promoted) {
-                        promoted.volume = 1f
+                        lastPrimaryEnvelope = 1f
+                        promoted.volume = AppVolumeController.currentMasterGain()
                         LiveSortTransitionController.resetAllEffects(immediate = false)
                     }
                 }
@@ -609,7 +691,8 @@ object CrossfadeExo {
         postReleaseAnim?.cancel()
         postReleaseAnim = null
         if (restoreVolume) {
-            runCatching { primary?.volume = 1f }
+            lastPrimaryEnvelope = 1f
+            runCatching { primary?.volume = AppVolumeController.currentMasterGain() }
         }
         if (phase == Phase.IDLE) {
             setTransitionDisplayMode(null)
@@ -622,7 +705,8 @@ object CrossfadeExo {
         rampAnim = null
         cancelPostRelease(restoreVolume = restoreVolume, immediateEffects = true)
         if (restoreVolume) {
-            runCatching { primary?.volume = 1f }
+            lastPrimaryEnvelope = 1f
+            runCatching { primary?.volume = AppVolumeController.currentMasterGain() }
         }
         stopSecondary()
         toIdle()
@@ -635,6 +719,7 @@ object CrossfadeExo {
         targetIndex = C.INDEX_UNSET
         startMediaId = null
         targetMediaId = null
+        preparedEqualizerRevision = null
         windowMs = 0L
         rampEndsAt = 0L
         activeSmartMode = false
@@ -646,7 +731,22 @@ object CrossfadeExo {
     }
 
     private val primaryListener = object : Player.Listener {
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) autoMix?.onTimelineChanged()
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+            ) autoMix?.reset()
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            autoMix?.reset()
             if (phase == Phase.IDLE) {
                 if (postReleaseAnim != null) {
                     cancelPostRelease(restoreVolume = true, immediateEffects = true)
@@ -656,6 +756,7 @@ object CrossfadeExo {
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
             ) {
+                lastPrimaryEnvelope = 0f
                 runCatching { primary?.volume = 0f }
                 return
             }
@@ -663,6 +764,7 @@ object CrossfadeExo {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            primary?.let { autoMix?.onPlayWhenReadyChanged(it, playWhenReady, reason) }
             if (!playWhenReady) {
                 if (phase != Phase.IDLE) {
                     abort("paused")
@@ -684,9 +786,12 @@ object CrossfadeExo {
     private fun currentSpeed(p: ExoPlayer): Float =
         p.playbackParameters.speed.takeIf { it > 0f } ?: 1f
 
-    private fun ensureSecondary(): ExoPlayer? = secondary ?: runCatching {
-        secondaryBuilder?.invoke()
-    }.getOrNull()?.also { secondary = it }
+    private fun ensureSecondary(): ExoPlayer? {
+        if (UsbExclusiveController.enabled || armingSuspended) return null
+        return secondary ?: runCatching {
+            secondaryBuilder?.invoke()
+        }.getOrNull()?.also { secondary = it }
+    }
 
     private fun stopSecondary() {
         val s = secondary ?: return

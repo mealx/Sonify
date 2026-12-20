@@ -34,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SearchOff
@@ -103,8 +102,8 @@ import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.rememberSkeletonShimmer
 import yos.music.player.ui.widgets.basic.skeleton
-import yos.music.player.ui.widgets.dropdown.LiquidGlassDropdownMenuItem
-import yos.music.player.ui.widgets.dropdown.TitleBarGlassMenu
+import yos.music.player.ui.widgets.dropdown.GlassSelectionMenuItem
+import yos.music.player.ui.widgets.dropdown.GlassSelectionMenuButton
 import yos.music.player.ui.widgets.mochi.MochiButton
 import yos.music.player.ui.widgets.mochi.MochiButtonDefaults
 import yos.music.player.ui.widgets.mochi.MochiButtonStyle
@@ -208,9 +207,7 @@ fun CacheDetail(navController: NavController, category: String) {
                 )
             }
         }
-        val audioCapBytes = remember(isAudio) {
-            if (isAudio) AppStorage.audioCapBytes() else 0L
-        }
+        val audioCapBytes = if (isAudio) AppStorage.audioCapBytes() else 0L
 
         fun toggleSelectAllVisible() {
             Vibrator.click(context)
@@ -255,6 +252,8 @@ fun CacheDetail(navController: NavController, category: String) {
                     TitleBarIcon(
                         icon = Icons.Rounded.DeleteOutline,
                         contentColor = primary,
+                        actionKey = "cache-primary-action",
+                        visualKey = "delete",
                         onBack = {
                             Vibrator.click(context)
                             confirmClearSelected = true
@@ -263,67 +262,55 @@ fun CacheDetail(navController: NavController, category: String) {
                 } else {
                     TitleBarIcon(
                         icon = Icons.Rounded.Refresh,
+                        actionKey = "cache-primary-action",
+                        visualKey = "refresh",
                         onBack = { reload(manual = true) },
                     )
                 }
-                TitleBarGlassMenu(
-                    expanded = menuExpanded,
-                    onExpand = { menuExpanded = true },
-                    onDismiss = { menuExpanded = false },
-                    triggerIcon = Icons.Rounded.MoreHoriz,
-                    modifier = Modifier.padding(end = 10.dp),
-                ) {
-                    LiquidGlassDropdownMenuItem(
-                        text = stringResource(id = R.string.settings_storage_detail_sort_size_desc),
-                        selected = sortMode == CacheSortMode.SIZE_DESC,
-                        onClick = {
-                            sortMode = CacheSortMode.SIZE_DESC
-                            menuExpanded = false
-                        },
+                val menuItems = buildList {
+                    add(
+                        GlassSelectionMenuItem(
+                            title = stringResource(id = R.string.settings_storage_detail_sort_size_desc),
+                            checked = sortMode == CacheSortMode.SIZE_DESC,
+                        ) { sortMode = CacheSortMode.SIZE_DESC }
                     )
-                    LiquidGlassDropdownMenuItem(
-                        text = stringResource(id = R.string.settings_storage_detail_sort_size_asc),
-                        selected = sortMode == CacheSortMode.SIZE_ASC,
-                        onClick = {
-                            sortMode = CacheSortMode.SIZE_ASC
-                            menuExpanded = false
-                        },
+                    add(
+                        GlassSelectionMenuItem(
+                            title = stringResource(id = R.string.settings_storage_detail_sort_size_asc),
+                            checked = sortMode == CacheSortMode.SIZE_ASC,
+                        ) { sortMode = CacheSortMode.SIZE_ASC }
                     )
-                    LiquidGlassDropdownMenuItem(
-                        text = stringResource(id = R.string.settings_storage_detail_sort_name),
-                        selected = sortMode == CacheSortMode.NAME_ASC,
-                        onClick = {
-                            sortMode = CacheSortMode.NAME_ASC
-                            menuExpanded = false
-                        },
+                    add(
+                        GlassSelectionMenuItem(
+                            title = stringResource(id = R.string.settings_storage_detail_sort_name),
+                            checked = sortMode == CacheSortMode.NAME_ASC,
+                        ) { sortMode = CacheSortMode.NAME_ASC }
                     )
-                    CacheMenuDivider()
-                    LiquidGlassDropdownMenuItem(
-                        text = if (selectionSummary.allVisibleSelected) selectNoneLabel else selectAllLabel,
-                        enabled = visibleSongs.isNotEmpty(),
-                        onClick = {
-                            menuExpanded = false
-                            toggleSelectAllVisible()
-                        },
+                    add(
+                        GlassSelectionMenuItem(
+                            title = if (selectionSummary.allVisibleSelected) selectNoneLabel else selectAllLabel,
+                            enabled = visibleSongs.isNotEmpty(),
+                        ) { toggleSelectAllVisible() }
                     )
-                    LiquidGlassDropdownMenuItem(
-                        text = stringResource(id = R.string.settings_storage_detail_refresh),
-                        onClick = {
-                            menuExpanded = false
-                            reload(manual = true)
-                        },
+                    add(
+                        GlassSelectionMenuItem(
+                            title = stringResource(id = R.string.settings_storage_detail_refresh),
+                        ) { reload(manual = true) }
                     )
                     if (songs.isNotEmpty()) {
-                        CacheMenuDivider()
-                        LiquidGlassDropdownMenuItem(
-                            text = stringResource(id = R.string.settings_storage_detail_clear_all),
-                            onClick = {
-                                menuExpanded = false
-                                confirmClearAll = true
-                            },
+                        add(
+                            GlassSelectionMenuItem(
+                                title = stringResource(id = R.string.settings_storage_detail_clear_all),
+                            ) { confirmClearAll = true }
                         )
                     }
                 }
+                GlassSelectionMenuButton(
+                    expanded = menuExpanded,
+                    onExpand = { menuExpanded = true },
+                    onDismiss = { menuExpanded = false },
+                    items = menuItems,
+                )
             },
             content = {
                 if (initialLoading) {
@@ -545,18 +532,6 @@ fun CacheDetail(navController: NavController, category: String) {
 }
 
 @Composable
-private fun CacheMenuDivider() {
-    Spacer(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 22.dp, end = 14.dp)
-            .padding(vertical = 5.dp)
-            .height(0.65.dp)
-            .background((Color.Black withNight Color.White).copy(alpha = 0.1f)),
-    )
-}
-
-@Composable
 private fun CacheListHeaderWithTrailing(title: String, trailing: String) {
     Row(
         modifier = Modifier
@@ -569,14 +544,14 @@ private fun CacheListHeaderWithTrailing(title: String, trailing: String) {
             text = title,
             fontSize = 13.sp,
             lineHeight = 15.sp,
-            color = headline withNight headlineDark,
+            color = MaterialTheme.colorScheme.outline,
         )
         if (trailing.isNotEmpty()) {
             Text(
                 text = trailing,
                 fontSize = 12.sp,
                 lineHeight = 15.sp,
-                color = (headline withNight headlineDark).copy(alpha = 0.82f),
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.82f),
                 style = TextStyle(fontFeatureSettings = "tnum"),
             )
         }
@@ -599,10 +574,10 @@ private fun CacheOverviewHeroCard(
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = AppAccentColors.onPrimaryFor(primary)
     val pageGradient = LocalPageGradient.current?.current()
-    val cardBg = pageGradient?.cardSurface ?: if (isDark) Color(0xFF161618) else Color.White
-    val ink1 = if (isDark) Color(0xFFF5F5F7) else Color(0xFF1D1D1F)
-    val ink2 = ink1.copy(alpha = 0.58f)
-    val ink3 = ink1.copy(alpha = 0.40f)
+    val cardBg = pageGradient?.cardSurface ?: MaterialTheme.colorScheme.onSecondary
+    val ink1 = MaterialTheme.colorScheme.onSurface
+    val ink2 = pageGradient?.cardSecondaryText ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val ink3 = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
     val hairline = if (isDark) Color.White.copy(alpha = 0.10f) else Color(0xFF3C3C43).copy(alpha = 0.12f)
     val bentoBg = if (isDark) Color.White.copy(alpha = 0.065f) else Color(0xFF787880).copy(alpha = 0.075f)
     val glowSecondary = if (isAudio) Color(0xFF6491FF) else ReclaimHighlightColor
@@ -621,13 +596,13 @@ private fun CacheOverviewHeroCard(
     } else {
         stringResource(id = R.string.settings_storage_detail_tap_to_select)
     }
-    val badgeText = if (isAudio && audioCapBytes > 0L) {
-        stringResource(
+    val badgeText = when {
+        isAudio && audioCapBytes > 0L -> stringResource(
             id = R.string.settings_storage_detail_cap_badge,
             AppStorage.format(context, audioCapBytes),
         )
-    } else {
-        stringResource(id = R.string.settings_storage_detail_song_count, songCount)
+        isAudio -> stringResource(id = R.string.settings_storage_cap_unlimited)
+        else -> stringResource(id = R.string.settings_storage_detail_song_count, songCount)
     }
 
     Box(
@@ -986,7 +961,7 @@ private fun CacheSongCard(
     val pageGradient = LocalPageGradient.current?.current()
     val baseCardBg = pageGradient?.cardSurface ?: MaterialTheme.colorScheme.onSecondary
     val ink1 = MaterialTheme.colorScheme.onBackground
-    val ink2 = pageGradient?.cardSecondaryText ?: ink1.copy(alpha = 0.54f)
+    val ink2 = pageGradient?.cardSecondaryText ?: MaterialTheme.colorScheme.onSurfaceVariant
 
     val rowBg by animateColorAsState(
         targetValue = if (selected) {

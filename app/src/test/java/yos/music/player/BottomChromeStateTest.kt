@@ -1,10 +1,15 @@
 package yos.music.player
 
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,6 +18,45 @@ import org.junit.Test
 import yos.music.player.ui.navigation.HouseId
 
 class BottomChromeStateTest {
+    @Test
+    fun stableAnchorStopsAfterOneKeyWithoutReadingFallbackState() {
+        val snapshot = LazyScrollSnapshot().apply {
+            firstKey = 0
+            firstOffset = -10
+            lastKey = 19
+        }
+        var reads = 0
+        val delta = snapshot.delta(
+            items = (0..19).toList(),
+            reverseLayout = false,
+            consumedY = -5f,
+            afterIndex = { error("unnecessary index read") },
+            afterOffset = { error("unnecessary offset read") },
+            key = { reads++; it },
+            offset = { -15 },
+        )
+        assertEquals(-5f, delta, 0f)
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun reverseLayoutPrefersFirstAnchorAndFallsBackWhenItLeaves() {
+        val snapshot = LazyScrollSnapshot().apply {
+            firstKey = "head"
+            firstOffset = 5
+            lastKey = "tail"
+            lastOffset = 100
+        }
+        fun delta(vararg items: Pair<String, Int>) = snapshot.delta(
+            items = items.toList(), reverseLayout = true, consumedY = -30f,
+            afterIndex = { 1 }, afterOffset = { 0 },
+            key = { it.first }, offset = { it.second },
+        )
+        assertEquals(10f, delta("tail" to 80, "head" to -5), 0f)
+        assertEquals(20f, delta("tail" to 80), 0f)
+        assertEquals(30f, delta("new" to 40), 0f)
+    }
+
     @Test
     fun originTracksNonRightHousesAndSanitizesWhenTabsHide() {
         val scope = CoroutineScope(Job())
@@ -217,5 +261,73 @@ class BottomChromeStateTest {
             ),
             0f,
         )
+    }
+
+    @Test
+    fun settleToTargetIfBusySnapsMidFlightCollapseWithoutResumingAfterRelease() = runBlocking {
+        class SteppingFrameClock : MonotonicFrameClock {
+            private var currentNanos = 0L
+            private var waiter: CompletableDeferred<Long>? = null
+
+            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                val gate = CompletableDeferred<Long>()
+                waiter = gate
+                val nanos = gate.await()
+                return onFrame(nanos)
+            }
+
+            suspend fun stepMs(deltaMs: Long) {
+                repeat(20) {
+                    val gate = waiter
+                    if (gate != null) {
+                        waiter = null
+                        currentNanos += deltaMs * 1_000_000L
+                        gate.complete(currentNanos)
+                        yield()
+                        return
+                    }
+                    yield()
+                }
+            }
+        }
+
+        val clock = SteppingFrameClock()
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined + clock)
+        try {
+            val state = BottomChromeState(scope, HouseId.Home)
+            val events = mutableListOf<Pair<String, Boolean>>()
+            state.onDiagnostic = { phase, collapsed -> events += phase to collapsed }
+
+            // Not busy -> settleToTargetIfBusy does nothing.
+            assertFalse(state.settleToTargetIfBusy())
+
+            // Start scroll collapse and step partway through the spring (0 < progress < 1).
+            state.setCollapsedFromScroll(true)
+            clock.stepMs(0L)
+            clock.stepMs(64L)
+            assertTrue("Expected mid-flight progress, got ${state.progress}", state.progress > 0f && state.progress < 1f)
+
+            // Queue a conflicting scroll intent during cooldown, then open the player (busy = true).
+            state.setCollapsedFromScroll(false)
+            state.setPlayerBusy(true)
+            val frozenProgress = state.progress
+
+            // Once full player covers screen, settle silently to the committed target (1f).
+            assertTrue(state.settleToTargetIfBusy())
+            assertEquals(1f, state.progress, 0f)
+            assertTrue("Frozen progress should have advanced to 1f", frozenProgress < 1f)
+            assertTrue(events.any { it.first == "settled_while_busy" && it.second })
+
+            // Calling again when already settled returns false.
+            assertFalse(state.settleToTargetIfBusy())
+
+            // Releasing busy after closing player must not launch another spring or replay stale scroll intent.
+            state.setPlayerBusy(false)
+            yield()
+            assertEquals(1f, state.progress, 0f)
+            assertFalse(state.describe().contains("chromeMotion=true"))
+        } finally {
+            scope.cancel()
+        }
     }
 }

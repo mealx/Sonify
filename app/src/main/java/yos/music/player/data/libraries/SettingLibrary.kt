@@ -27,6 +27,15 @@ object SettingsLibrary {
     )
 
     /**
+     * 连接蓝牙音频设备时是否在播放页显示设备名称
+     */
+    var NowPlayingShowBluetoothDeviceName by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_performance_ui_nowplaying_show_bluetooth_device_name",
+        initialValue = true
+    )
+
+    /**
      * 是否在进度条上标出高潮起点（在线歌曲，数据来自酷狗服务端预计算）。
      *
      * 关闭时不发 `/song/climax` 请求——不只是不画，还省掉一次网络往返。
@@ -75,6 +84,33 @@ object SettingsLibrary {
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_accent_color_recents",
         initialValue = ""
+    )
+
+    /**
+     * 主题色来源："manual"（手动）| "wallpaper"（系统壁纸，Android 12+）| "cover"（正在播放封面）
+     */
+    var AccentColorSource by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_performance_ui_accent_color_source",
+        initialValue = yos.music.player.ui.theme.AccentColorSource.Manual.id
+    )
+
+    /**
+     * 界面莫奈染色：开启后背景与卡片随当前主题色呈现柔和莫奈色调（对所有主题色来源生效）
+     */
+    var MonetSurfaceTint by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_performance_ui_monet_surface_tint",
+        initialValue = false
+    )
+
+    /**
+     * 桌面图标样式（[AppIconStyle] 的存储值）
+     */
+    var AppIcon by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_performance_ui_app_icon",
+        initialValue = AppIconStyle.Classic.storageValue
     )
 
     /**
@@ -239,13 +275,58 @@ object SettingsLibrary {
     )
 
     /**
-     * 资料库页是否显示本地音乐分区（关掉后只保留在线音乐相关内容，本地内容入口全部隐藏）
+     * 歌词界面 - 短按翻译总开关时记忆的上次非空组合（bit 0 = 译文，bit 1 = 音译）
+     */
+    var LyricLastCaptionMask by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "lyric_last_caption_mask",
+        initialValue = 1
+    )
+
+    /**
+     * 资料库页是否显示本地音乐分区（历史兼容键，由 [libraryDisplayMode] 统一托管）
      */
     var ShowLocalLibrary by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_library_show_local_library",
         initialValue = true
     )
+
+    /**
+     * 资料库显示模式键（`""` 表示沿用历史 [ShowLocalLibrary] 迁移）
+     */
+    var LibraryDisplayModeKey by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_library_display_mode",
+        initialValue = ""
+    )
+
+    /**
+     * 新版资料库在「全部」模式下默认先进入的来源标签（`"online"` / `"local"`）
+     */
+    var DefaultLibraryTabKey by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_library_default_tab",
+        initialValue = LibrarySourceChoice.ONLINE.key
+    )
+
+    val libraryDisplayMode: LibraryDisplayMode
+        get() = LibraryDisplayMode.resolve(
+            storedKey = LibraryDisplayModeKey,
+            legacyShowLocal = ShowLocalLibrary
+        )
+
+    fun setLibraryDisplayMode(mode: LibraryDisplayMode) {
+        LibraryDisplayModeKey = mode.key
+        ShowLocalLibrary = mode.showsLocal
+    }
+
+    val defaultLibrarySource: LibrarySourceChoice
+        get() = LibrarySourceChoice.fromKey(DefaultLibraryTabKey)
+
+    fun setDefaultLibrarySource(source: LibrarySourceChoice) {
+        DefaultLibraryTabKey = source.key
+    }
 
     /**
      * 是否使用新版资料库布局（关闭时回退到经典列表布局）
@@ -378,6 +459,15 @@ object SettingsLibrary {
     )
 
     /**
+     * 歌词页无操作 3 秒后自动降至 60Hz 刷新率省电，触摸屏幕立即恢复高刷。
+     */
+    var LyricIdle60Hz by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_performance_lyric_idle_60hz",
+        initialValue = true
+    )
+
+    /**
      * 通知栏歌词：把当前歌词行写进媒体会话的标题。
      *
      * 通知栏、锁屏、系统媒体控件与车机 AVRCP 读的都是同一条 MediaSession 的
@@ -478,20 +568,20 @@ object SettingsLibrary {
     var NowplayingBackgroundEffect by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_nowplaying_background_effect",
-        initialValue = false
+        initialValue = true
     )
 
     /**
      * 背景动态效果采用哪一种样式。仅在 [NowplayingBackgroundEffect] 为 true 时生效。
      *
-     * - [BACKGROUND_MODE_DRIFT]：单张糊图慢速推拉（Ken Burns），默认。
-     * - [BACKGROUND_MODE_MESH]：Pear Wall 流体网格（三份封面副本反向慢旋 + 网格形变），
+     * - [BACKGROUND_MODE_DRIFT]：单张糊图慢速推拉（Ken Burns）。
+     * - [BACKGROUND_MODE_MESH]：Pear Wall 流体网格（三份封面副本反向慢旋 + 网格形变），默认，
      *   需要 OpenGL ES 3.0，不支持的设备自动退回漂移样式。
      */
     var NowplayingBackgroundMode by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_nowplaying_background_mode",
-        initialValue = BACKGROUND_MODE_DRIFT
+        initialValue = BACKGROUND_MODE_MESH
     )
 
     /**
@@ -661,6 +751,22 @@ object SettingsLibrary {
     }
 
     /**
+     * 竖屏歌词页排版：经典顶部信息栏（top_header）vs 底部信息栏（bottom_header）。
+     */
+    var NowPlayingLyricLayout by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_performance_ui_nowplaying_lyric_layout",
+        initialValue = NowPlayingLyricLayoutStyle.TopHeader.storageValue
+    )
+
+    val nowPlayingLyricLayoutStyle: NowPlayingLyricLayoutStyle
+        get() = NowPlayingLyricLayoutStyle.fromStorage(NowPlayingLyricLayout)
+
+    fun setNowPlayingLyricLayoutStyle(style: NowPlayingLyricLayoutStyle) {
+        NowPlayingLyricLayout = style.storageValue
+    }
+
+    /**
      * 专辑动态封面：在线歌曲存在官方 MP4 动态封面时，在播放页大封面上静音循环播放。
      */
     var NowPlayingDynamicCover by mutableDataSaverStateOf(
@@ -688,12 +794,43 @@ object SettingsLibrary {
     )
 
     /**
+     * 是否在右上角显示实时帧率 HUD（默认关闭）。
+     *
+     * 开启后仅在 MainActivity 处于 STARTED 时工作：通过主窗口的 FrameMetrics 监听采样，
+     * 由独立的原生子窗口绘制，不参与 Compose 重组；关闭时零采样、零线程、零窗口。
+     * 实现见 `code/fps/FrameRateOverlay.kt`。
+     */
+    var FpsOverlayEnabled by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_performance_fps_overlay_enabled",
+        initialValue = false
+    )
+
+    /**
+     * 是否开启应用内震动反馈（触感反馈），默认开启。
+     */
+    var HapticsEnabled by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_general_haptics_enabled",
+        initialValue = true
+    )
+
+    /**
      * 滑动页面时自动收缩底栏与迷你播放条（仅手机端生效）。
      */
     var AutoCollapseBottomBar by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_performance_ui_auto_collapse_bottom_bar",
         initialValue = true
+    )
+
+    /**
+     * 手机竖屏底栏静止态是否将末尾搜索按钮独立拆分为圆形胶囊（false = 整条合并胶囊，滚动收缩时原生液态拉丝分离；true = 静止态即拆分为独立搜索圆钮）。
+     */
+    var BottomBarDetachSearch by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_performance_ui_bottom_bar_detach_search",
+        initialValue = false
     )
 
     /**
@@ -770,6 +907,27 @@ object SettingsLibrary {
     var StatusBarLyricHooked by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "statusBarLyricHooked",
+        initialValue = false
+    )
+
+    /** LyricProvider / 词幕 Provider 总开关。 */
+    var LyriconEnabled by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "lyriconEnabled",
+        initialValue = false
+    )
+
+    /** 向词幕展示端开放翻译通道。 */
+    var LyriconDisplayTranslation by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "lyriconDisplayTranslation",
+        initialValue = true
+    )
+
+    /** 向词幕展示端开放罗马音通道。 */
+    var LyriconDisplayRoma by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "lyriconDisplayRoma",
         initialValue = false
     )
 
@@ -896,6 +1054,26 @@ object SettingsLibrary {
     )
 
     /**
+     * 应用内独立软件音量开关：true 时软件内音量滑杆（播放页、MV、音频输出面板）仅调节
+     * 播放器软件增益，不影响系统 STREAM_MUSIC 音量；false（默认）保持控制系统音量。
+     */
+    var UseAppSoftwareVolume by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_play_use_app_software_volume",
+        initialValue = false
+    )
+
+    /**
+     * 应用内软件音量滑杆比例（0.0f..1.0f，默认 1.0f）；开启独立音量时经感知曲线映射为
+     * 播放器主增益并跨进程重启持久化保存。
+     */
+    var AppSoftwareVolume by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_play_app_software_volume",
+        initialValue = yos.music.player.code.utils.player.AppVolumePolicy.DEFAULT_SLIDER_VOLUME
+    )
+
+    /**
      * 睡眠定时器到点行为：true=等当前曲自然播完再暂停；false=立即淡出暂停（默认，保持原行为）
      */
     var EnableFinishCurrentSongBeforePause by mutableDataSaverStateOf(
@@ -931,12 +1109,70 @@ object SettingsLibrary {
     /**
      * 歌曲过渡模式：
      * - [CROSSFADE_MODE_SMOOTH]：经典等功率平滑过渡（按 [CrossfadeDuration] 固定秒数淡入淡出）
+     * - [CROSSFADE_MODE_AUTOMIX]：BeatNet 节拍混音或自定义曲线定时混音
      * - [CROSSFADE_MODE_SMART]：LiveSort 智能无感过渡（首尾特征分析 + 自适应切入时机 + 呼吸留白 + 动态响度平衡 + 下潜滤波 EQ + 空间混响）
      */
     var CrossfadeMode by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
         key = "settings_play_crossfade_mode",
         initialValue = CROSSFADE_MODE_SMOOTH
+    )
+
+    var AutoMixSmart by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "settings_play_automix_smart", initialValue = true
+    )
+    var AutoMixDuration by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "settings_play_automix_duration", initialValue = 8
+    )
+    var AutoMixCurve by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "settings_play_automix_curve", initialValue = 0
+    )
+    var AutoMixBars by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "settings_play_automix_bars", initialValue = 8
+    )
+    var AutoMixTailBars by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "settings_play_automix_tail_bars", initialValue = 0
+    )
+    var AutoMixTempo by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "settings_play_automix_tempo", initialValue = true
+    )
+    var AutoMixMaxTempo by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver, key = "settings_play_automix_max_tempo", initialValue = 8
+    )
+
+    fun isAutoMixActive(): Boolean = CrossfadeEnabled && CrossfadeMode == CROSSFADE_MODE_AUTOMIX
+
+    fun toggleAutoMixFromQueue(): Boolean {
+        return if (isAutoMixActive()) {
+            CrossfadeEnabled = false
+            yos.music.player.code.utils.player.CrossfadeExo.abort("queue_automix_off")
+            false
+        } else {
+            CrossfadeMode = CROSSFADE_MODE_AUTOMIX
+            CrossfadeEnabled = true
+            true
+        }
+    }
+
+    /** 播放队列自动连播 (∞)：接近队尾自动追加相似推荐歌曲。 */
+    var QueueAutoplayEnabled by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_play_queue_autoplay",
+        initialValue = false,
+    )
+
+    /** 播放列表首次播放模式介绍气泡是否已关闭。 */
+    var QueueModesIntroDismissed by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_play_queue_modes_intro_dismissed",
+        initialValue = false,
+    )
+
+    /** 上次播放队列来源标题（冷启动恢复「来自 xxx」副标题用）。 */
+    var LastQueueTitle by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_play_last_queue_title",
+        initialValue = "",
     )
 
     fun isSmartCrossfade(): Boolean = CrossfadeMode == CROSSFADE_MODE_SMART
@@ -948,6 +1184,15 @@ object SettingsLibrary {
         dataSaverInterface = SettingsSaver,
         key = "settings_play_smart_transition_fx_intensity",
         initialValue = 1
+    )
+
+    /**
+     * 启动应用（冷启动）后自动播放音乐：默认关闭（保持原行为）。
+     */
+    var AutoPlayOnColdStart by mutableDataSaverStateOf(
+        dataSaverInterface = SettingsSaver,
+        key = "settings_play_auto_play_on_cold_start",
+        initialValue = false
     )
 
     /**
@@ -998,8 +1243,8 @@ object SettingsLibrary {
     )
 
     /**
-     * 音频字节缓存上限（MB）。在 SimpleCache 首次构造时读取，故改动于下次启动生效
-     * （LRU 初始化时会 trim 到新上限）。默认 1024MB（原硬编码值）。
+     * 音频字节缓存上限（MB，<= 0 表示无限制）。在 SimpleCache 首次构造时读取，故改动于下次启动生效
+     * （LRU 初始化时会 trim 到新上限；无限制时改用 NoOpCacheEvictor）。默认 1024MB（原硬编码值）。
      */
     var AudioCacheCapMb by mutableDataSaverStateOf(
         dataSaverInterface = SettingsSaver,
@@ -1008,7 +1253,7 @@ object SettingsLibrary {
     )
 
     /**
-     * 图片磁盘缓存上限（MB）。Coil 的 DiskCache.maxSize 只读，只能在 newImageLoader()
+     * 图片磁盘缓存上限（MB，<= 0 表示无限制）。Coil 的 DiskCache.maxSize 只读，只能在 newImageLoader()
      * 建缓存时定，故改动于下次启动生效。默认 512MB（原硬编码值）。
      */
     var ImageCacheCapMb by mutableDataSaverStateOf(
@@ -1027,12 +1272,18 @@ object SettingsLibrary {
      * 注意：新增设置项时必须同步在此补一行赋值，否则该项不会被重置。
      */
     fun resetAllToDefaults() {
+        yos.music.player.code.usb.UsbExclusiveController.setEnabled(false)
         SettingsSaver.clearAll()
+        EqualizerSettingsStore.resetAll()
         NowPlayingShowVolumeBar = true
         NowPlayingShowCommentsEntry = true
+        NowPlayingShowBluetoothDeviceName = true
         CustomTheme = "Auto"
         AccentColor = yos.music.player.ui.theme.AppAccentColors.DefaultId
         AccentColorRecents = ""
+        AccentColorSource = yos.music.player.ui.theme.AccentColorSource.Manual.id
+        MonetSurfaceTint = false
+        AppIcon = AppIconStyle.Classic.storageValue
         ScreenCornerSet = false
         ScreenCorner = "30"
         SongSort = SongSortEnum.MUSIC_TITLE.ordinal
@@ -1050,7 +1301,10 @@ object SettingsLibrary {
         OnlineArtistsSort = LibraryListSortEnum.DEFAULT.ordinal
         OnlineArtistsDescending = false
         NowPlayingTranslation = true
+        LyricLastCaptionMask = 1
         ShowLocalLibrary = true
+        LibraryDisplayModeKey = LibraryDisplayMode.BOTH.key
+        DefaultLibraryTabKey = LibrarySourceChoice.ONLINE.key
         UseNewLibrary = true
         LibraryPinnedIds = ""
         RefreshEveryTime = false
@@ -1065,6 +1319,7 @@ object SettingsLibrary {
         lyricsMotionSettings.reset()
         LyricHdrEffect = false
         LyricHdrStrength = 0.6f
+        LyricIdle60Hz = true
         NotificationLyricEnabled = true
         LyricFontScale = 1.0f
         LyricLandscapeFontScaleIndependent = false
@@ -1073,8 +1328,8 @@ object SettingsLibrary {
         LyricCustomFontName = ""
         SmartWordByWordLyric = false
         LyricTimingOffset = 0
-        NowplayingBackgroundEffect = false
-        NowplayingBackgroundMode = BACKGROUND_MODE_DRIFT
+        NowplayingBackgroundEffect = true
+        NowplayingBackgroundMode = BACKGROUND_MODE_MESH
         NowplayingBackgroundFlowSpeed = 1
         NowplayingBackgroundPulse = true
         NowplayingBackgroundPulseStrength = 1
@@ -1090,9 +1345,11 @@ object SettingsLibrary {
         TrackBackdropGradient = false
         NowplayingStaticFullScreenAlbum = false
         NowplayingVinylCover = false
+        NowPlayingLyricLayout = NowPlayingLyricLayoutStyle.TopHeader.storageValue
         NowPlayingDynamicCover = true
         NowPlayingDynamicCoverMobile = false
         BarBlurEffect = false
+        FpsOverlayEnabled = false
         AutoCollapseBottomBar = true
         GlassBlurScale = 1.0f
         FrostedBlurScale = 1.0f
@@ -1102,6 +1359,9 @@ object SettingsLibrary {
         UploadListeningDuration = true
         StatusBarLyricEnabled = false
         StatusBarLyricHooked = false
+        LyriconEnabled = false
+        LyriconDisplayTranslation = true
+        LyriconDisplayRoma = false
         AudioAttributes = true
         Codec = "Auto"
         HardwareAudioTrackPlayBackParams = false
@@ -1112,16 +1372,30 @@ object SettingsLibrary {
         ShowQualityDowngradeToast = true
         EnableExcludeSongsUnderOneMinute = true
         PlaybackSpeed = 1.0
+        UseAppSoftwareVolume = false
+        AppSoftwareVolume = yos.music.player.code.utils.player.AppVolumePolicy.DEFAULT_SLIDER_VOLUME
         EnableFinishCurrentSongBeforePause = false
         CrossfadeEnabled = false
         CrossfadeDuration =
             yos.music.player.code.utils.player.CrossfadePolicy.DEFAULT_DURATION_SEC.toString()
         CrossfadeMode = CROSSFADE_MODE_SMOOTH
+        AutoMixSmart = true
+        AutoMixDuration = 8
+        AutoMixCurve = 0
+        AutoMixBars = 8
+        AutoMixTailBars = 0
+        AutoMixTempo = true
+        AutoMixMaxTempo = 8
+        QueueAutoplayEnabled = false
+        QueueModesIntroDismissed = false
+        LastQueueTitle = ""
         SmartTransitionFxIntensity = 1
+        AutoPlayOnColdStart = false
         AutoPlayOnBluetoothConnect = false
         SearchResultClickAction = SEARCH_CLICK_PLAY_SINGLE
         DiagLogEnabled = true
         ColorOsLyricDiagEnabled = false
+        HapticsEnabled = true
         AudioCacheCapMb = 1024
         ImageCacheCapMb = 512
     }
@@ -1134,6 +1408,7 @@ object SettingsLibrary {
     const val GALLERY_BG_MESH = 2
 
     const val CROSSFADE_MODE_SMOOTH = "Smooth"
+    const val CROSSFADE_MODE_AUTOMIX = "AutoMix"
     const val CROSSFADE_MODE_SMART = "Smart"
 
     const val SEARCH_CLICK_PLAY_SINGLE = "PlaySingle"

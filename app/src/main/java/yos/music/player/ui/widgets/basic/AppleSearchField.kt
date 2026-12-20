@@ -1,10 +1,12 @@
 package yos.music.player.ui.widgets.basic
 
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +39,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -54,9 +57,9 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.kyant.capsule.ContinuousCapsule
 import yos.music.player.R
 import yos.music.player.ui.theme.withNight
 import kotlin.math.roundToInt
@@ -120,7 +123,9 @@ fun AppleSearchField(
     focusRequester: FocusRequester? = null,
     inputEnabled: Boolean = true,
     onContainerClick: (() -> Unit)? = null,
-    onFocusChanged: ((Boolean) -> Unit)? = null
+    onFocusChanged: ((Boolean) -> Unit)? = null,
+    trailingAction: (@Composable () -> Unit)? = null,
+    trailingActionVisible: Boolean = true
 ) {
     var textFieldValueState by remember {
         mutableStateOf(TextFieldValue(text, TextRange(text.length)))
@@ -146,7 +151,9 @@ fun AppleSearchField(
         focusRequester = focusRequester,
         inputEnabled = inputEnabled,
         onContainerClick = onContainerClick,
-        onFocusChanged = onFocusChanged
+        onFocusChanged = onFocusChanged,
+        trailingAction = trailingAction,
+        trailingActionVisible = trailingActionVisible
     )
 }
 
@@ -162,10 +169,12 @@ fun AppleSearchField(
     focusRequester: FocusRequester? = null,
     inputEnabled: Boolean = true,
     onContainerClick: (() -> Unit)? = null,
-    onFocusChanged: ((Boolean) -> Unit)? = null
+    onFocusChanged: ((Boolean) -> Unit)? = null,
+    trailingAction: (@Composable () -> Unit)? = null,
+    trailingActionVisible: Boolean = true
 ) {
     val fontSize = 17.sp
-    val contentColor = Color.Black withNight Color.White
+    val contentColor = MaterialTheme.colorScheme.onSurface
     val keyboardController = LocalSoftwareKeyboardController.current
     // 占位与输入共用同一套行高与居中策略，避免继承 Typography.bodyLarge 的行高/字距差异，
     // 同时避免 padding(vertical = 12.dp) 把 44dp 容器裁成 20dp 导致文字被顶偏下。
@@ -181,8 +190,15 @@ fun AppleSearchField(
     )
 
     // 宽度**不在这里算**：由外层 SearchFieldRow 统一分配（见该组件注释）。
-    val searchCapsuleShape = remember { ContinuousCapsule() }
-    val containerSurface = (Color.LightGray withNight Color.DarkGray).copy(alpha = 0.25f)
+    // 44dp 全胶囊几何上与 CircleShape 100% 等价（两端为完整半圆），走 Skia 硬件解析 GrRRectEffect，
+    // 彻底消除 ContinuousCapsule 路径裁切在搜索页滚动/转场期间每帧 1881x110 CPU SW Mask 上传。
+    val searchCapsuleShape = CircleShape
+    val isDark = yos.music.player.ui.theme.isFlamingoInDarkMode()
+    val containerSurface = if (yos.music.player.ui.theme.LocalMonetThemeStatus.current?.isSurfaceTintEnabled == true) {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isDark) 0.22f else 0.14f)
+    } else {
+        (Color.LightGray withNight Color.DarkGray).copy(alpha = 0.25f)
+    }
     val containerInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
@@ -271,7 +287,120 @@ fun AppleSearchField(
             }
         )
 
-        Spacer(Modifier.width(12.dp))
+        if (trailingAction != null) {
+            val trailingProgress = animateFloatAsState(
+                targetValue = if (trailingActionVisible) 1f else 0f,
+                animationSpec = SearchMorphSpec,
+                label = "search-trailing-action"
+            )
+            val density = LocalDensity.current
+            val collapsedEndPx = with(density) { 12.dp.roundToPx() }
+            val expandedWidthPx = with(density) { SearchFieldHeight.roundToPx() }
+
+            Layout(
+                content = {
+                    Box(
+                        modifier = Modifier
+                            .size(SearchFieldHeight)
+                            .graphicsLayer {
+                                val p = clamp01(trailingProgress.value)
+                                alpha = p
+                                val scale = 0.78f + 0.22f * p
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .semantics {
+                                if (!trailingActionVisible) hideFromAccessibility()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        trailingAction()
+                    }
+                },
+                modifier = Modifier.fillMaxHeight()
+            ) { measurables, constraints ->
+                val p = clamp01(trailingProgress.value)
+                val heightPx = if (constraints.hasBoundedHeight) constraints.maxHeight else expandedWidthPx
+                val slotWidth = (collapsedEndPx + ((expandedWidthPx - collapsedEndPx) * p).roundToInt())
+                    .coerceAtLeast(collapsedEndPx)
+                val placeable = measurables[0].measure(
+                    Constraints.fixed(expandedWidthPx, heightPx)
+                )
+                layout(slotWidth, heightPx) {
+                    if (p > 0.001f) {
+                        placeable.placeRelative(
+                            x = slotWidth - expandedWidthPx,
+                            y = 0
+                        )
+                    }
+                }
+            }
+        } else {
+            Spacer(Modifier.width(12.dp))
+        }
+    }
+}
+
+/**
+ * 搜索框末尾内置图标按钮（如听歌识曲麦克风）。
+ *
+ * 与前置放大镜共用色彩与随 [fraction] 变化的透明度曲线，视觉重心保持对称，
+ * 并在按下时提供轻柔的微缩反馈；[enabled] 为 false 时完全不拦截点击，避免退场期间抢占输入光标。
+ */
+@Composable
+fun AppleSearchFieldIconButton(
+    painter: Painter,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    fraction: () -> Float = { 0f },
+    enabled: Boolean = true,
+    iconSize: Dp = 18.dp
+) {
+    val contentColor = MaterialTheme.colorScheme.onSurface
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale = animateFloatAsState(
+        targetValue = if (isPressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 900f),
+        label = "search-trailing-press-scale"
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clip(CircleShape)
+            .then(
+                if (enabled) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onClick
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painter,
+            contentDescription = if (enabled) contentDescription else null,
+            modifier = Modifier
+                .size(iconSize)
+                .graphicsLayer {
+                    val s = pressScale.value
+                    scaleX = s
+                    scaleY = s
+                    alpha = if (isPressed) {
+                        0.78f
+                    } else {
+                        0.45f + 0.15f * clamp01(fraction())
+                    }
+                },
+            tint = contentColor
+        )
     }
 }
 
@@ -367,7 +496,12 @@ fun SearchCancelButton(
 ) {
     val isVisible by remember(fraction) { derivedStateOf { clamp01(fraction()) > 0.001f } }
     val isClickable by remember(fraction) { derivedStateOf { clamp01(fraction()) > 0.45f } }
-    val surfaceColor = (Color.LightGray withNight Color.DarkGray).copy(alpha = 0.25f)
+    val isDark = yos.music.player.ui.theme.isFlamingoInDarkMode()
+    val surfaceColor = if (yos.music.player.ui.theme.LocalMonetThemeStatus.current?.isSurfaceTintEnabled == true) {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isDark) 0.22f else 0.14f)
+    } else {
+        (Color.LightGray withNight Color.DarkGray).copy(alpha = 0.25f)
+    }
     val iconTint = MaterialTheme.colorScheme.primary
     val description = stringResource(
         id = if (hasText) R.string.search_clear_input else R.string.search_close

@@ -2,9 +2,9 @@ package yos.music.player.ui.pages.discovery
 
 import androidx.compose.material3.Icon
 import androidx.compose.ui.res.painterResource
-import yos.music.player.ui.widgets.dropdown.isDropdownDarkTheme
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.graphics.toArgb
 import yos.music.player.ui.pages.library.playlists.ActionRowBlurBleed
 import yos.music.player.ui.pages.library.playlists.ActionRowBottomPadding
@@ -40,10 +40,9 @@ import yos.music.player.ui.widgets.basic.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,7 +50,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,6 +82,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
+import io.github.neoruaa.glasmio.core.LocalGlassColors
 import yos.music.player.code.MediaController
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
@@ -109,7 +108,7 @@ import yos.music.player.ui.pages.library.AlbumTrackRowWide
 import yos.music.player.ui.pages.library.DetailHeroMetaLine
 import yos.music.player.ui.pages.library.DetailHeroTitle
 import yos.music.player.ui.pages.library.DetailIntro
-import yos.music.player.ui.pages.library.DetailSortMenuItems
+import yos.music.player.ui.pages.library.detailSortMenuItems
 import yos.music.player.ui.pages.library.DetailTintedDivider
 import yos.music.player.ui.pages.library.FullScreenDetailScaffold
 import yos.music.player.ui.pages.library.OnlineStatusItem
@@ -120,8 +119,6 @@ import yos.music.player.ui.widgets.basic.coverScrollMotion
 import yos.music.player.ui.widgets.basic.coverTitleFade
 import yos.music.player.ui.widgets.basic.rememberCoverScrollMotion
 import yos.music.player.ui.widgets.basic.LocalTitleOverlayHost
-import yos.music.player.ui.widgets.basic.LocalTitleBarAccentTint
-import yos.music.player.ui.widgets.basic.LocalTitlePageBackdrop
 import yos.music.player.ui.widgets.basic.LocalTitlePageColor
 import yos.music.player.ui.widgets.basic.enterCoverCorner
 import yos.music.player.ui.widgets.basic.ShadowImage
@@ -137,12 +134,10 @@ import yos.music.player.ui.widgets.basic.rememberContentFadeAlpha
 import yos.music.player.ui.widgets.basic.rememberIndexScrollOffsetPx
 import yos.music.player.ui.widgets.basic.rememberShowSmallTitle
 import yos.music.player.ui.widgets.basic.rememberSkeletonShimmerForPage
-import yos.music.player.ui.widgets.basic.rememberTitleBackdrop
 import yos.music.player.ui.widgets.basic.scrollToIndexedItem
-import com.kyant.backdrop.backdrops.layerBackdrop
 import yos.music.player.ui.widgets.effects.ShadowType
-import yos.music.player.ui.widgets.dropdown.LiquidGlassDropdownMenuItem
-import yos.music.player.ui.widgets.dropdown.TitleBarGlassMenu
+import yos.music.player.ui.widgets.dropdown.GlassSelectionMenuItem
+import yos.music.player.ui.widgets.dropdown.GlassSelectionMenuButton
 import yos.music.player.ui.widgets.mochi.IndexedListResult
 import yos.music.player.ui.widgets.mochi.MochiIndexBar
 import yos.music.player.ui.navigation.popBackStackSafely
@@ -159,7 +154,7 @@ import yos.music.player.ui.navigation.popBackStackSafely
  * 无法直接承载「albumId → /album/songs」的在线专辑；故按 OnlinePlaylistDetail 同款
  * 既有模式新建本页，并完整复用 AlbumInfo 的视觉组件（ShadowImage/NormalButton/AlbumTrackRow/分割线）。
  */
-@OptIn(ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun OnlineAlbumDetail(
     navController: NavController,
@@ -354,7 +349,7 @@ fun OnlineAlbumDetail(
     fun playSortedAt(index: Int) {
         if (index !in sortedQueue.indices) return
         scope.launch(Dispatchers.IO) {
-            MediaController.prepare(sortedQueue[index], sortedQueue)
+            MediaController.prepare(sortedQueue[index], sortedQueue, queueTitle = album.name)
         }
     }
     // 搜索时渲染过滤结果，但每行带着在 sortedQueue 中的位置（按当前排序队列播放）与原始音轨号。
@@ -406,7 +401,11 @@ fun OnlineAlbumDetail(
         fallbackRgb = artistAccent?.toArgb(),
     )
 
-    val state = rememberLazyListState()
+    // Precompose a bounded row window so a fast fling can draw the next album rows
+    // without doing gesture/content setup on the scroll-critical frame.
+    val state = rememberLazyListState(
+        cacheWindow = remember { LazyLayoutCacheWindow(ahead = 320.dp, behind = 320.dp) }
+    )
     val topBarHeightPx = rememberIndexScrollOffsetPx()
     var menuOpen by remember { mutableStateOf(false) }
     val displayTitle = detail.value?.name?.takeIf { it.isNotEmpty() } ?: album.name
@@ -425,74 +424,67 @@ fun OnlineAlbumDetail(
         },
         fallbackIconRes = R.drawable.ic_library_link_icon_album,
         rightBarIcon = {
-            val contentColor = LocalContentColor.current
             val menuArtists = albumArtists(detail.value, album.singerName)
-            TitleBarGlassMenu(
-                expanded = menuOpen,
-                onExpand = { menuOpen = true },
-                onDismiss = { menuOpen = false },
-                triggerIcon = Icons.Rounded.MoreHoriz,
-                modifier = Modifier.padding(end = 10.dp),
-                contentColor = contentColor,
-                idleIconTint = contentColor,
-            ) {
+            val sortItems = detailSortMenuItems(
+                sortOptions = listOf(
+                    SettingsLibrary.AlbumDetailSortEnum.DEFAULT.ordinal to stringResource(id = R.string.list_sort_by_track_number),
+                    SettingsLibrary.AlbumDetailSortEnum.NAME.ordinal to stringResource(id = R.string.normal_button_sort_by_name),
+                ),
+                selectedSort = SettingsLibrary.AlbumDetailSort,
+                onSelectSort = { SettingsLibrary.AlbumDetailSort = it },
+                descending = SettingsLibrary.AlbumDetailDescending,
+                onSelectDescending = { SettingsLibrary.AlbumDetailDescending = it },
+            )
+            val items = buildList {
                 menuArtists.firstOrNull()?.let { artist ->
-                    LiquidGlassDropdownMenuItem(
-                        text = stringResource(id = R.string.online_album_more_view_artist),
-                        onClick = {
+                    add(
+                        GlassSelectionMenuItem(
+                            title = stringResource(id = R.string.online_album_more_view_artist),
+                            icon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_song_recognition),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = LocalGlassColors.current.content,
+                                )
+                            },
+                        ) {
                             navController.navigate(
                                 UI.artistDetailRoute(
                                     artistId = artist.id.takeIf { it.isNotEmpty() },
                                     artistName = artist.name
                                 )
                             )
-                            menuOpen = false
-                        },
+                        }
+                    )
+                }
+                add(
+                    GlassSelectionMenuItem(
+                        title = stringResource(
+                            id = if (collected) R.string.album_more_collected
+                            else R.string.album_more_collect
+                        ),
                         icon = {
                             Icon(
-                                painter = painterResource(R.drawable.ic_song_recognition),
+                                painter = painterResource(
+                                    id = if (collected) R.drawable.ic_song_menu_star
+                                    else R.drawable.ic_song_menu_star_outline
+                                ),
                                 contentDescription = null,
                                 modifier = Modifier.size(20.dp),
-                                tint = albumMenuTextColor()
+                                tint = LocalGlassColors.current.content,
                             )
                         },
-                    )
-                    AlbumMenuItemDivider()
-                }
-                LiquidGlassDropdownMenuItem(
-                    text = stringResource(
-                        id = if (collected) R.string.album_more_collected
-                        else R.string.album_more_collect
-                    ),
-                    onClick = {
-                        toggleCollect()
-                        menuOpen = false
-                    },
-                    icon = {
-                        Icon(
-                            painter = painterResource(
-                                id = if (collected) R.drawable.ic_song_menu_star
-                                else R.drawable.ic_song_menu_star_outline
-                            ),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = albumMenuTextColor()
-                        )
-                    },
+                    ) { toggleCollect() }
                 )
-                AlbumMenuItemDivider()
-                DetailSortMenuItems(
-                    sortOptions = listOf(
-                        SettingsLibrary.AlbumDetailSortEnum.DEFAULT.ordinal to stringResource(id = R.string.list_sort_by_track_number),
-                        SettingsLibrary.AlbumDetailSortEnum.NAME.ordinal to stringResource(id = R.string.normal_button_sort_by_name),
-                    ),
-                    selectedSort = SettingsLibrary.AlbumDetailSort,
-                    onSelectSort = { SettingsLibrary.AlbumDetailSort = it },
-                    descending = SettingsLibrary.AlbumDetailDescending,
-                    onSelectDescending = { SettingsLibrary.AlbumDetailDescending = it },
-                    divider = { AlbumMenuItemDivider() },
-                )
+                addAll(sortItems)
             }
+            GlassSelectionMenuButton(
+                expanded = menuOpen,
+                onExpand = { menuOpen = true },
+                onDismiss = { menuOpen = false },
+                items = items,
+            )
         },
         overlayContent = {
             if (showIndexBar) {
@@ -652,38 +644,34 @@ fun OnlineAlbumDetail(
                 val sortedIndex = pair.first
                 val originalIndex = pair.second.first
                 val song = pair.second.second
-                key(visibleKeys.getOrElse(index) { "oob_$index" }) {
-                    Box(
-                        Modifier
-                            .animateItem(fadeInSpec = null, fadeOutSpec = null)
-                            .graphicsLayer {
-                                compositingStrategy = CompositingStrategy.ModulateAlpha
-                                alpha = contentAlpha()
-                            }
-                    ) {
-                        if (isWideScreen) {
-                            AlbumTrackRowWide(
-                                music = KugouRepository.toDisplayMediaItem(song),
-                                trackNumber = originalIndex + 1
-                            ) { playSortedAt(sortedIndex) }
-                        } else {
-                            AlbumTrackRow(
-                                music = KugouRepository.toDisplayMediaItem(song),
-                                trackNumber = originalIndex + 1,
-                                mainArtists = albumArtistNames
-                            ) { playSortedAt(sortedIndex) }
+                Box(
+                    Modifier
+                        .animateItem(fadeInSpec = null, fadeOutSpec = null)
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                            alpha = contentAlpha()
                         }
+                ) {
+                    if (isWideScreen) {
+                        AlbumTrackRowWide(
+                            music = remember(song) { KugouRepository.toDisplayMediaItem(song) },
+                            trackNumber = originalIndex + 1
+                        ) { playSortedAt(sortedIndex) }
+                    } else {
+                        AlbumTrackRow(
+                            music = remember(song) { KugouRepository.toDisplayMediaItem(song) },
+                            trackNumber = originalIndex + 1,
+                            mainArtists = albumArtistNames
+                        ) { playSortedAt(sortedIndex) }
                     }
                 }
 
-                key("divider_$index") {
-                    if (index < visibleTracks.size - 1) {
-                        DetailTintedDivider(
-                            colors = colors,
-                            startPadding = if (isWideScreen) 62.dp else 50.dp,
-                            endPadding = 16.dp,
-                        )
-                    }
+                if (index < visibleTracks.size - 1) {
+                    DetailTintedDivider(
+                        colors = colors,
+                        startPadding = if (isWideScreen) 62.dp else 50.dp,
+                        endPadding = 16.dp,
+                    )
                 }
             }
 
@@ -787,32 +775,3 @@ private fun OnlineAlbumDivider(modifier: Modifier = Modifier) =
             .background(LocalContentColor.current)
     )
 
-/**
- * 右上菜单里的项间分割线。
- *
- * 规格对齐歌曲行「三个点」菜单（AddToPlaylistMenu.MenuDivider：细线 + 左右缩进），
- * 但颜色跟随玻璃菜单自身的文字色而不是页面底色 —— 菜单是独立材质面，
- * 用页面内容色画会与菜单文字对不上。
- */
-@Composable
-private fun AlbumMenuItemDivider() {
-    val contentColor = albumMenuTextColor()
-    Spacer(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 22.dp, vertical = 5.dp)
-            .height(0.5.dp)
-            .background(contentColor.copy(alpha = 0.12f))
-    )
-}
-
-/**
- * 玻璃菜单内的文字/图标色。
- *
- * 与 `LiquidGlassDropdownMenuItem` 内部用的是同一份推导（跟随 App 深浅主题，
- * 不跟随页面封面色底）：菜单是一块独立的玻璃面，图标若按页面 contentColor 着色
- * 会在彩色封面上与菜单文字脱节。
- */
-@Composable
-private fun albumMenuTextColor(): Color =
-    if (isDropdownDarkTheme()) Color(0xFFE8E4DE) else Color(0xFF1A1A1A)

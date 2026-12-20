@@ -8,7 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -28,12 +28,14 @@ import kotlinx.coroutines.launch
 import yos.music.player.R
 import yos.music.player.code.MediaController
 import yos.music.player.code.utils.others.BatteryOptimization
+import yos.music.player.code.utils.player.AppVolumeController
 import yos.music.player.code.utils.player.CrossfadeExo
 import yos.music.player.code.utils.player.CrossfadePolicy
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.repositories.IntentSource
 import yos.music.player.data.repositories.KugouQuality
 import yos.music.player.data.repositories.PerSongQualityIntent
+import yos.music.player.ui.UI
 import yos.music.player.ui.navigation.popBackStackSafely
 import yos.music.player.ui.pages.settings.Divider
 import yos.music.player.ui.pages.settings.GroupSpacer
@@ -61,47 +63,89 @@ fun PlaybackAudioSetting(navController: NavController) =
             onBack = { navController.popBackStackSafely() },
             titleHorizontalPadding = 34.5.dp,
             content = {
-                item("playback_audio") {
-                    PlaybackAudioSettingContent()
+                // 1. 音质
+                item("playback_audio_quality") {
+                    OnlineQualitySection()
+                }
+
+                // 2. 队列与记录
+                item("playback_audio_queue") {
+                    Column(Modifier.fillMaxWidth()) {
+                        GroupSpacer()
+                        ListHeader(content = stringResource(id = R.string.settings_playback_audio_section_queue))
+                        QueueAndHistorySection()
+                    }
+                }
+
+                // 3. 歌曲过渡（开启后渐进式展开子参数）
+                item("playback_audio_transition") {
+                    Column(Modifier.fillMaxWidth()) {
+                        GroupSpacer()
+                        ListHeader(content = stringResource(id = R.string.settings_playback_audio_section_transition))
+                        TransitionSection()
+                    }
+                }
+
+                // 4. 音量
+                item("playback_audio_volume") {
+                    Column(Modifier.fillMaxWidth()) {
+                        GroupSpacer()
+                        ListHeader(content = stringResource(id = R.string.settings_playback_audio_section_volume))
+                        VolumeSection()
+                    }
+                }
+
+                item("playback_audio_equalizer") {
+                    Column(Modifier.fillMaxWidth()) {
+                        GroupSpacer()
+                        RoundColumn {
+                            LabelItem(
+                                title = stringResource(R.string.equalizer_title),
+                                desc = stringResource(R.string.equalizer_entry_desc),
+                            ) {
+                                navController.navigate(UI.Settings.Equalizer) { launchSingleTop = true }
+                            }
+                        }
+                    }
+                }
+
+                // 5. 设备与后台
+                item("playback_audio_usb") {
+                    Column(Modifier.fillMaxWidth()) {
+                        GroupSpacer()
+                        RoundColumn {
+                            LabelItem(
+                                title = stringResource(R.string.usb_exclusive_title),
+                                desc = stringResource(R.string.usb_exclusive_entry),
+                            ) {
+                                navController.navigate(UI.Settings.UsbExclusive) { launchSingleTop = true }
+                            }
+                        }
+                    }
+                }
+
+                // 5. 设备与后台
+                item("playback_audio_device") {
+                    Column(Modifier.fillMaxWidth()) {
+                        GroupSpacer()
+                        ListHeader(content = stringResource(id = R.string.settings_playback_audio_section_device))
+                        DeviceAndBackgroundSection()
+                    }
+                }
+
+                // 5. 音频引擎 (ExoPlayer)
+                item("playback_audio_engine") {
+                    Column(Modifier.fillMaxWidth()) {
+                        GroupSpacer()
+                        ListHeader(content = stringResource(id = R.string.settings_playback_audio_section_engine))
+                        AudioEngineSection()
+                        ListFooter(content = stringResource(id = R.string.settings_playback_audio_engine_hint))
+                        GroupSpacer()
+                    }
                 }
             }
         )
     }
-
-@Composable
-private fun PlaybackAudioSettingContent() {
-    Column(Modifier.fillMaxSize()) {
-        // 1. 音质
-        OnlineQualitySection()
-
-        GroupSpacer()
-
-        // 2. 队列与记录
-        ListHeader(content = stringResource(id = R.string.settings_playback_audio_section_queue))
-        QueueAndHistorySection()
-
-        GroupSpacer()
-
-        // 3. 歌曲过渡（开启后渐进式展开子参数）
-        ListHeader(content = stringResource(id = R.string.settings_playback_audio_section_transition))
-        TransitionSection()
-
-        GroupSpacer()
-
-        // 4. 设备与后台
-        ListHeader(content = stringResource(id = R.string.settings_playback_audio_section_device))
-        DeviceAndBackgroundSection()
-
-        GroupSpacer()
-
-        // 5. 音频引擎 (ExoPlayer)
-        ListHeader(content = stringResource(id = R.string.settings_playback_audio_section_engine))
-        AudioEngineSection()
-        ListFooter(content = stringResource(id = R.string.settings_playback_audio_engine_hint))
-
-        GroupSpacer()
-    }
-}
 
 @Composable
 private fun OnlineQualitySection() {
@@ -225,11 +269,17 @@ private fun QueueAndHistorySection() {
 @Composable
 private fun TransitionSection() {
     val crossfadeEnabled = SettingsLibrary.CrossfadeEnabled
-    val isSmart = SettingsLibrary.isSmartCrossfade()
+    val modes = listOf(
+        SettingsLibrary.CROSSFADE_MODE_SMOOTH,
+        SettingsLibrary.CROSSFADE_MODE_SMART,
+        SettingsLibrary.CROSSFADE_MODE_AUTOMIX,
+    )
 
     val smoothModeLabel = stringResource(id = R.string.settings_play_crossfade_mode_smooth)
     val smartModeLabel = stringResource(id = R.string.settings_play_crossfade_mode_smart)
-    val modeOptions = listOf(smoothModeLabel, smartModeLabel)
+    val modeOptions = listOf(
+        smoothModeLabel, smartModeLabel, stringResource(R.string.settings_play_crossfade_mode_automix)
+    )
 
     val fxLabels = listOf(
         stringResource(id = R.string.settings_playback_tier_soft),
@@ -248,6 +298,7 @@ private fun TransitionSection() {
             desc = stringResource(id = R.string.settings_play_crossfade_desc),
             onClick = {
                 SettingsLibrary.CrossfadeEnabled = !SettingsLibrary.CrossfadeEnabled
+                if (!SettingsLibrary.CrossfadeEnabled) CrossfadeExo.abort("setting_off")
             },
             checkedLambda = { SettingsLibrary.CrossfadeEnabled }
         )
@@ -265,14 +316,10 @@ private fun TransitionSection() {
                     desc = stringResource(id = R.string.settings_play_crossfade_mode_desc),
                     items = modeOptions,
                     selectedIndexProvider = {
-                        if (SettingsLibrary.isSmartCrossfade()) 1 else 0
+                        modes.indexOf(SettingsLibrary.CrossfadeMode).coerceAtLeast(0)
                     },
                     onSelectIndex = { index ->
-                        val nextMode = if (index == 1) {
-                            SettingsLibrary.CROSSFADE_MODE_SMART
-                        } else {
-                            SettingsLibrary.CROSSFADE_MODE_SMOOTH
-                        }
+                        val nextMode = modes[index]
                         if (SettingsLibrary.CrossfadeMode != nextMode) {
                             SettingsLibrary.CrossfadeMode = nextMode
                             CrossfadeExo.abort("mode_changed")
@@ -283,10 +330,12 @@ private fun TransitionSection() {
                 Divider()
 
                 AnimatedContent(
-                    targetState = isSmart,
+                    targetState = SettingsLibrary.CrossfadeMode,
                     label = "crossfadeModeDetail"
-                ) { smartMode ->
-                    if (smartMode) {
+                ) { mode ->
+                    if (mode == SettingsLibrary.CROSSFADE_MODE_AUTOMIX) {
+                        AutoMixSettings()
+                    } else if (mode == SettingsLibrary.CROSSFADE_MODE_SMART) {
                         SegmentedItem(
                             title = stringResource(id = R.string.settings_play_smart_fx_intensity),
                             items = fxLabels,
@@ -321,8 +370,34 @@ private fun TransitionSection() {
 }
 
 @Composable
+private fun VolumeSection() {
+    RoundColumn {
+        SwitchItem(
+            title = stringResource(id = R.string.settings_play_app_software_volume),
+            desc = stringResource(id = R.string.settings_play_app_software_volume_desc),
+            onClick = {
+                AppVolumeController.setUseAppSoftwareVolume(!SettingsLibrary.UseAppSoftwareVolume)
+            },
+            checkedLambda = { SettingsLibrary.UseAppSoftwareVolume }
+        )
+    }
+}
+
+@Composable
 private fun DeviceAndBackgroundSection() {
     RoundColumn {
+        SwitchItem(
+            title = stringResource(id = R.string.settings_play_auto_play_on_cold_start),
+            desc = stringResource(id = R.string.settings_play_auto_play_on_cold_start_desc),
+            onClick = {
+                SettingsLibrary.AutoPlayOnColdStart =
+                    !SettingsLibrary.AutoPlayOnColdStart
+            },
+            checkedLambda = { SettingsLibrary.AutoPlayOnColdStart }
+        )
+
+        Divider()
+
         SwitchItem(
             title = stringResource(id = R.string.settings_play_auto_play_on_bluetooth_connect),
             desc = stringResource(id = R.string.settings_play_auto_play_on_bluetooth_connect_desc),

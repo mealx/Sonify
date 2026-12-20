@@ -5,6 +5,7 @@ package yos.music.player.ui.pages
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.EaseOutQuart
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -31,46 +32,51 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.blankj.utilcode.util.TimeUtils
+import kotlinx.coroutines.launch
 import yos.music.player.ui.widgets.basic.navigationBarsPadding
 import yos.music.player.ui.widgets.basic.statusBarsPadding
 import yos.music.player.code.utils.lrc.LyricEntry
 import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.data.libraries.YosMediaItem
-import yos.music.player.data.libraries.artistsName
-import yos.music.player.data.libraries.defaultArtistsName
-import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.models.MainViewModel
 import yos.music.player.data.models.MediaViewModel
 import yos.music.player.ui.pages.NowPlayingPage.Album
@@ -78,8 +84,10 @@ import yos.music.player.ui.pages.NowPlayingPage.Comment
 import yos.music.player.ui.pages.NowPlayingPage.Lyric
 import yos.music.player.ui.pages.NowPlayingPage.PlayingList
 import yos.music.player.ui.pages.comments.SongCommentsPanel
+import yos.music.player.ui.widgets.TranslationToggleWithPopover
 import yos.music.player.ui.widgets.YosLyricScrollState
 import yos.music.player.ui.widgets.audio.VocalSeparationPill
+import yos.music.player.ui.widgets.dropdown.PopupPositionProvider
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.YosWrapper
@@ -134,6 +142,7 @@ internal fun NowPlayingLandscape(
     showControl: MutableState<Boolean>,
     lastClickTime: MutableLongState,
     translation: MutableState<Boolean>,
+    translationMenuOpen: MutableState<Boolean> = remember { mutableStateOf(false) },
     lrcEntries: () -> List<LyricEntry>,
     thisMusicPlayingLambda: () -> YosMediaItem?,
     shuffleModeEnabled: MutableState<Boolean>,
@@ -164,6 +173,7 @@ internal fun NowPlayingLandscape(
     onOpenArtist: (String) -> Unit = {},
     // 更多菜单「前往该歌曲专辑」（外壳在当前 Tab 内导航并收回播放页）
     onOpenAlbum: () -> Unit = {},
+    onOpenEqualizer: () -> Unit = {},
     // 评论页未登录 → 去登录（由外壳在当前 Tab 内 push 登录页）
     onOpenLogin: () -> Unit = {},
     dynamicCoverActive: Boolean = true,
@@ -206,6 +216,7 @@ internal fun NowPlayingLandscape(
             coverState = coverState,
             onOpenArtist = onOpenArtist,
             onOpenAlbum = onOpenAlbum,
+            onOpenEqualizer = onOpenEqualizer,
             onOpenLogin = onOpenLogin,
             dynamicCoverActive = dynamicCoverActive,
             showMiniPlayer = showMiniPlayer
@@ -226,6 +237,7 @@ internal fun NowPlayingLandscape(
         val outerContentWidth = outerCoverVisual + 120.dp
         val outerMediaPaneWidth = outerPaneWidth * 0.45f
         val outerPage = nowPageLambda()
+        val pillMask = remember { LyricPillMask() }
         val outerPanesOpen = outerPage != Album
         // 底部行左缘：
         // - 分栏态（歌词/评论/队列）：与左列控件带的**墨迹左缘**对齐。
@@ -341,6 +353,7 @@ internal fun NowPlayingLandscape(
                     isPlayingStatusLambda = isPlayingStatusLambda,
                     isPlayingOnChanged = isPlayingOnChanged,
                     thisMusicPlayingLambda = thisMusicPlayingLambda,
+                    page = outerPage,
                     shuffleModeEnabledLambda = { shuffleModeEnabled.value },
                     onShuffleChanged = { shuffleModeEnabled.value = it },
                     repeatModeLambda = { repeatMode.intValue },
@@ -359,6 +372,7 @@ internal fun NowPlayingLandscape(
                     onCoverClick = onLyrics,
                     onOpenArtist = onOpenArtist,
                     onOpenAlbum = onOpenAlbum,
+                    onOpenEqualizer = onOpenEqualizer,
                     dynamicCoverActive = dynamicCoverActive,
                     showMiniPlayer = showMiniPlayer
                 )
@@ -369,17 +383,72 @@ internal fun NowPlayingLandscape(
         // ── 右栏：歌词 / 队列 / 评论 ─────────────────────────────────────────────
         // 整屏定位（上 72dp / 下 56dp），不再挂在上面那块 96/44 的内容区里，
         // 也不跟着左列做 contentLift 平移——歌词区因此拿到 672dp 可视高度。
+        // 采用懒加载 + 保活常驻（KeepAliveSubPageHost）：切走只做水平滑出/淡出并跳过 place，
+        // 不再销毁整棵歌词/队列/评论树，来回切换零重建卡顿。
         val previousPage = remember { mutableStateOf(outerPage) }
-        val paneSlideIn = slideInHorizontally(
-            animationSpec = tween(durationMillis = 365, easing = FastOutSlowInEasing),
-            initialOffsetX = { fullWidth -> fullWidth }
-        ) + fadeIn(animationSpec = tween(250))
-        val paneSlideOut = slideOutHorizontally(
-            animationSpec = tween(durationMillis = 274, easing = FastOutSlowInEasing),
-            targetOffsetX = { fullWidth -> fullWidth }
-        ) + fadeOut(animationSpec = tween(205))
-        val paneFadeIn = fadeIn(animationSpec = tween(250))
-        val paneFadeOut = fadeOut(animationSpec = tween(205))
+        val lyricAlpha = remember { Animatable(if (outerPage == Lyric) 1f else 0f) }
+        val listAlpha = remember { Animatable(if (outerPage == PlayingList) 1f else 0f) }
+        val commentAlpha = remember { Animatable(if (outerPage == Comment) 1f else 0f) }
+        val lyricSlideX = remember { Animatable(if (outerPage == Lyric) 0f else 1f) }
+        val listSlideX = remember { Animatable(if (outerPage == PlayingList) 0f else 1f) }
+        val commentSlideX = remember { Animatable(if (outerPage == Comment) 0f else 1f) }
+
+        LaunchedEffect(outerPage, showMiniPlayer) {
+            val from = previousPage.value
+            previousPage.value = outerPage
+            val slideInSpec = tween<Float>(durationMillis = 365, easing = FastOutSlowInEasing)
+            val slideOutSpec = tween<Float>(durationMillis = 274, easing = FastOutSlowInEasing)
+            val fadeInSpec = tween<Float>(durationMillis = 250)
+            val fadeOutSpec = tween<Float>(durationMillis = 205)
+
+            if (showMiniPlayer) {
+                lyricAlpha.snapTo(if (outerPage == Lyric) 1f else 0f)
+                listAlpha.snapTo(if (outerPage == PlayingList) 1f else 0f)
+                commentAlpha.snapTo(if (outerPage == Comment) 1f else 0f)
+                lyricSlideX.snapTo(if (outerPage == Lyric) 0f else 1f)
+                listSlideX.snapTo(if (outerPage == PlayingList) 0f else 1f)
+                commentSlideX.snapTo(if (outerPage == Comment) 0f else 1f)
+                return@LaunchedEffect
+            }
+
+            fun animatePane(
+                targetPage: String,
+                alphaAnim: Animatable<Float, *>,
+                slideAnim: Animatable<Float, *>,
+            ) {
+                val entering = outerPage == targetPage
+                val leaving = from == targetPage && outerPage != targetPage
+                when {
+                    entering && from == Album -> {
+                        launch {
+                            slideAnim.snapTo(1f)
+                            slideAnim.animateTo(0f, slideInSpec)
+                        }
+                        launch { alphaAnim.animateTo(1f, fadeInSpec) }
+                    }
+                    entering -> {
+                        launch { slideAnim.snapTo(0f) }
+                        launch { alphaAnim.animateTo(1f, fadeInSpec) }
+                    }
+                    leaving && outerPage == Album -> {
+                        launch { slideAnim.animateTo(1f, slideOutSpec) }
+                        launch { alphaAnim.animateTo(0f, fadeOutSpec) }
+                    }
+                    leaving -> {
+                        launch { slideAnim.snapTo(0f) }
+                        launch { alphaAnim.animateTo(0f, fadeOutSpec) }
+                    }
+                    else -> {
+                        launch { alphaAnim.snapTo(0f) }
+                        launch { slideAnim.snapTo(1f) }
+                    }
+                }
+            }
+
+            animatePane(Lyric, lyricAlpha, lyricSlideX)
+            animatePane(PlayingList, listAlpha, listSlideX)
+            animatePane(Comment, commentAlpha, commentSlideX)
+        }
 
         // 固定右栏尺寸，内容只在 X 轴平移；不使用 AnimatedContent 的尺寸变换，
         // 因此不会出现从右下向左上的斜向/缩放运动。
@@ -390,12 +459,14 @@ internal fun NowPlayingLandscape(
                 .fillMaxWidth(rightPaneFraction)
                 .padding(top = rightPaneTopPadding, bottom = rightPaneBottomPadding)
         ) {
-            // 从 Album 打开歌词时水平滑入；从队列切到歌词时只淡入淡出。
-            AnimatedVisibility(
-                visible = outerPage == Lyric,
-                enter = if (previousPage.value == Album) paneSlideIn else paneFadeIn,
-                exit = if (outerPage == PlayingList || outerPage == Comment) paneFadeOut else paneSlideOut,
-                modifier = Modifier.fillMaxSize()
+            // 从 Album 打开歌词时水平滑入；从队列/评论切到歌词时只淡入淡出。
+            KeepAliveSubPageHost(
+                isSelected = outerPage == Lyric,
+                isVisible = { outerPage == Lyric || lyricAlpha.value > 0.001f },
+                modifier = Modifier.graphicsLayer {
+                    translationX = size.width * lyricSlideX.value
+                    alpha = lyricAlpha.value
+                }
             ) {
                 Lyric(
                     lyricState = lyricState,
@@ -419,45 +490,56 @@ internal fun NowPlayingLandscape(
                     startInset = 16.dp,
                     endInset = 4.dp,
                     modifier = Modifier.fillMaxSize(),
+                    viewModifier = pillMask.lyricsLayer { outerPage == Lyric },
                     active = !showMiniPlayer && outerPage == Lyric,
                     isPlaying = isPlayingStatusLambda
                 )
             }
 
-            // 从 Album 打开队列时水平滑入；从歌词切到队列时只淡入淡出。
-            AnimatedVisibility(
-                visible = outerPage == PlayingList,
-                enter = if (previousPage.value == Album) paneSlideIn else paneFadeIn,
-                exit = if (outerPage == Lyric || outerPage == Comment) paneFadeOut else paneSlideOut,
-                modifier = Modifier.fillMaxSize()
+            // 从 Album 打开队列时水平滑入；从歌词/评论切到队列时淡入淡出。
+            // 透明度直传叶子 .overlayEffect { alpha }，宿主仅做水平位移不建离屏层，杜绝动画中变暗、结束闪亮。
+            KeepAliveSubPageHost(
+                isSelected = outerPage == PlayingList,
+                isVisible = { outerPage == PlayingList || listAlpha.value > 0.001f },
+                modifier = Modifier.graphicsLayer {
+                    translationX = size.width * listSlideX.value
+                }
             ) {
-                PlayingList(
+                PlayerQueuePage(
                     shuffleModeEnabledLambda = { shuffleModeEnabled.value },
                     shuffleModeOnChanged = { shuffleModeEnabled.value = it },
                     repeatModeLambda = { repeatMode.intValue },
                     repeatModeOnChanged = { repeatMode.intValue = it },
                     thisMusicPlayingLambda = thisMusicPlayingLambda,
+                    horizontalPadding = 20.dp,
                     heightFraction = 1f,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    active = !showMiniPlayer && outerPage == PlayingList,
+                    selected = !showMiniPlayer && outerPage == PlayingList,
+                    inlineCurrent = true,
+                    landscapeHeader = true,
+                    contentAlpha = { listAlpha.value },
                 )
             }
 
             // 评论：与歌词/队列同款编排（从 Album 进横滑入，页间切换只淡入淡出）
-            AnimatedVisibility(
-                visible = outerPage == Comment,
-                enter = if (previousPage.value == Album) paneSlideIn else paneFadeIn,
-                exit = if (outerPage == Lyric || outerPage == PlayingList) paneFadeOut else paneSlideOut,
-                modifier = Modifier.fillMaxSize()
+            KeepAliveSubPageHost(
+                isSelected = outerPage == Comment,
+                isVisible = { outerPage == Comment || commentAlpha.value > 0.001f },
+                modifier = Modifier.graphicsLayer {
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                    translationX = size.width * commentSlideX.value
+                    alpha = commentAlpha.value
+                }
             ) {
                 SongCommentsPanel(
                     hash = thisMusicPlayingLambda()?.kugouHash(),
                     onOpenLogin = onOpenLogin,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    active = !showMiniPlayer && outerPage == Comment,
                 )
             }
         }
-        // 在本次状态切换的 transition 参数读取完后再记录当前页，保留上一次页面用于下一次判断。
-        SideEffect { previousPage.value = outerPage }
 
         // 右上角悬浮控制：仅在歌词页显示（人声分离药丸向下展开 + 翻译切换按钮）
         AnimatedVisibility(
@@ -474,20 +556,23 @@ internal fun NowPlayingLandscape(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 VocalSeparationPill(
+                    modifier = pillMask.vocalButton,
                     enabled = !showMiniPlayer && outerPage == Lyric,
                     expandDownward = true
                 )
 
-                TranslationToggleButton(
+                TranslationToggleWithPopover(
+                    modifier = pillMask.translationButton,
                     translation = translation,
-                    enabled = !showMiniPlayer && outerPage == Lyric
-                ) {
-                    yos.music.player.code.utils.others.Vibrator.click(context)
-                    translation.value = !translation.value
-                    showControl.value = true
-                    lastClickTime.longValue = TimeUtils.getNowMills()
-                    SettingsLibrary.NowPlayingTranslation = translation.value
-                }
+                    enabled = !showMiniPlayer && outerPage == Lyric,
+                    menuOpen = translationMenuOpen,
+                    alignment = PopupPositionProvider.Align.End,
+                    preferAbove = false,
+                    onInteraction = {
+                        showControl.value = true
+                        lastClickTime.longValue = TimeUtils.getNowMills()
+                    },
+                )
             }
         }
 
@@ -499,7 +584,7 @@ internal fun NowPlayingLandscape(
             Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .alpha(0.4f)
+                .overlayEffect { 0.4f }
                 .navigationBarsPadding()
                 .padding(end = 20.dp, bottom = 4.dp)
                 .dynamicStartPadding(bottomRowStartPaddingState),
@@ -577,6 +662,7 @@ private fun LandscapeMediaColumn(
     isPlayingStatusLambda: () -> Boolean,
     isPlayingOnChanged: (Boolean) -> Unit,
     thisMusicPlayingLambda: () -> YosMediaItem?,
+    page: String,
     shuffleModeEnabledLambda: () -> Boolean,
     onShuffleChanged: (Boolean) -> Unit,
     repeatModeLambda: () -> Int,
@@ -602,6 +688,7 @@ private fun LandscapeMediaColumn(
     onOpenArtist: (String) -> Unit = {},
     // 更多菜单「前往该歌曲专辑」
     onOpenAlbum: () -> Unit = {},
+    onOpenEqualizer: () -> Unit = {},
     dynamicCoverActive: Boolean = true,
     showMiniPlayer: Boolean = false
 ) {
@@ -616,18 +703,32 @@ private fun LandscapeMediaColumn(
                 .fillMaxWidth(),
             contentAlignment = Alignment.BottomCenter
         ) {
-            val fittedCoverSize = tabletLandscapeFittedCoverSize(coverSize, maxHeight)
-            LandscapeAlbumCover(
-                coverSize = fittedCoverSize,
-                breathInsetMax = breathInsetMax,
-                isPlayingStatusLambda = isPlayingStatusLambda,
-                thisMusicPlayingLambda = thisMusicPlayingLambda,
-                albumCoverCoordsOnChanged = albumCoverCoordsOnChanged,
-                albumCoverSuppressed = albumCoverSuppressed,
-                coverState = coverState,
-                onCoverClick = onCoverClick,
-                dynamicCoverActive = dynamicCoverActive
-            )
+            if (SettingsLibrary.NowplayingStaticFullScreenAlbum) {
+                // 全屏渐进模糊封面由底层 GLES 统一绘制，铺满标题上方完整封面槽位作为点击热区，
+                // 避免折叠屏或暂停态因卡片呼吸内缩导致封面边缘出现点击死区。
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onCoverClick
+                        )
+                )
+            } else {
+                val fittedCoverSize = tabletLandscapeFittedCoverSize(coverSize, maxHeight)
+                LandscapeAlbumCover(
+                    coverSize = fittedCoverSize,
+                    breathInsetMax = breathInsetMax,
+                    isPlayingStatusLambda = isPlayingStatusLambda,
+                    thisMusicPlayingLambda = thisMusicPlayingLambda,
+                    albumCoverCoordsOnChanged = albumCoverCoordsOnChanged,
+                    albumCoverSuppressed = albumCoverSuppressed,
+                    coverState = coverState,
+                    onCoverClick = onCoverClick,
+                    dynamicCoverActive = dynamicCoverActive
+                )
+            }
         }
 
         // 标题/歌手 + 收藏等（与进度条左右缘对齐：补偿 PlayerControl 内部 25dp padding）
@@ -637,8 +738,11 @@ private fun LandscapeMediaColumn(
                 .width(contentWidth)
                 .padding(horizontal = 25.dp),
             thisMusicPlayingLambda = thisMusicPlayingLambda,
+            page = page,
+            interactive = !showMiniPlayer,
             onOpenArtist = onOpenArtist,
-            onOpenAlbum = onOpenAlbum
+            onOpenAlbum = onOpenAlbum,
+            onOpenEqualizer = onOpenEqualizer,
         )
 
         // 进度/时间/传输（五键 shuffle+prev/play/next+repeat）/音量，定高不扩展
@@ -866,52 +970,46 @@ private fun LandscapeAlbumCover(
 private fun LandscapeTitleBlock(
     modifier: Modifier = Modifier,
     thisMusicPlayingLambda: () -> YosMediaItem?,
+    page: String,
+    interactive: Boolean,
     // 歌手名点击 → 艺人主页（导航与收回由外壳回调负责）
     onOpenArtist: (String) -> Unit = {},
     // 更多菜单「前往该歌曲专辑」（导航与收回同上）
-    onOpenAlbum: () -> Unit = {}
+    onOpenAlbum: () -> Unit = {},
+    onOpenEqualizer: () -> Unit = {},
 ) {
     YosWrapper {
+        val currentTrack = thisMusicPlayingLambda()
         AnimatedContent(
-            targetState = thisMusicPlayingLambda(),
+            targetState = currentTrack,
             transitionSpec = {
                 fadeIn() togetherWith fadeOut() using SizeTransform(clip = false)
             },
             modifier = modifier
-        ) {
+        ) { track ->
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
-                    Modifier
+                val metadataActive = interactive && track == currentTrack
+                NowPlayingMetadata(
+                    track = track,
+                    page = page,
+                    onArtistClick = onOpenArtist,
+                    modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(end = 15.dp)
-                ) {
-                    FadingMarqueeText(
-                        text = it?.title ?: defaultTitle,
-                        fontSize = 19.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        leftFadeWidth = 14.dp,
-                        rightFadeWidth = 20.dp
-                    )
-                    ArtistsTapText(
-                        artistsName = it?.artistsName,
-                        placeholder = defaultArtistsName,
-                        fontSize = 18.5.sp,
-                        modifier = Modifier,
-                        leftFadeWidth = 14.dp,
-                        rightFadeWidth = 20.dp,
-                        onArtistClick = onOpenArtist
-                    )
-                }
+                        .padding(end = 15.dp),
+                    interactive = metadataActive,
+                    marqueeEnabled = metadataActive,
+                )
 
                 YosWrapper {
                     ActionButtonsRow(
                         thisMusicPlayingLambda,
                         onOpenArtist = onOpenArtist,
-                        onOpenAlbum = onOpenAlbum
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenEqualizer = onOpenEqualizer,
                     )
                 }
             }
@@ -966,6 +1064,7 @@ private fun NowPlayingLandscapePhone(
     coverState: CoverArtworkState,
     onOpenArtist: (String) -> Unit = {},
     onOpenAlbum: () -> Unit = {},
+    onOpenEqualizer: () -> Unit = {},
     onOpenLogin: () -> Unit = {},
     dynamicCoverActive: Boolean = true,
     showMiniPlayer: Boolean = false
@@ -973,17 +1072,17 @@ private fun NowPlayingLandscapePhone(
     val context = LocalContext.current
 
     Box(Modifier.fillMaxSize()) {
-        // 顶部 56dp / 底部 18dp：内容区整体比原来下移 10dp（用户：除最顶部小白条外，
-        // 左侧封面与右侧控件全部向下移动 10dp）。上沿 +10、下沿 -10 使居中基准整体下移 10dp，
-        // 内容区高度不变（仍 320dp），封面/右列的内部布局与相对间距完全不变，只整体平移。
-        // 顶部小白条（NowPlayingHandle）在 NowPlaying.kt 里单独绘制、不受此 padding 影响，故留在原位。
-        // 底部仍先吃 navigationBarsPadding（真实手势条 inset），再垫 18dp。
+        // 底部吃 navigationBarsPadding（真实手势条 inset）。
+        // 左侧封面保持 top=56.dp / bottom=18.dp 居中（与小白条和整体视觉标定一致）；
+        // 右侧列顶部对齐左侧封面顶边、底部对齐左侧封面底边（让底栏 4 按钮落到封面底边，腾出更多内容区高度），
+        // 且所有页面恒定不随切页跳动。
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding()
-                .padding(top = 56.dp, bottom = 18.dp)
         ) {
+            val density = LocalDensity.current
+
             // 封面尺寸按用户参考图（红框）标定，且区分两态：
             // - 播放态（开始播放后放大）看得见的正方形 ≈305dp，填满红框（x53→374、y50→351）；
             // - 暂停态 ≈228dp。呼吸只改视觉尺寸、不改占位，因此不推动右列。
@@ -994,35 +1093,99 @@ private fun NowPlayingLandscapePhone(
             val breathInsetMax = playInset + (coverPlayVisible - coverPauseVisible) / 2f
             val coverSize = coverPlayVisible + playInset * 2f
 
+            // 计算左侧封面（播放态）视觉顶边与底边：封面在 top=56.dp / bottom=18.dp 区域内垂直居中。
+            // - LandscapeTitleBlock 内歌名文字顶边比容器顶低约 5.6dp，减 6dp 后文字顶边与左侧封面顶边齐平，
+            //   同时下限 38.dp 保证永远留出状态栏下方呼吸空间、绝不撞状态栏；
+            // - 右侧底栏 4 按钮向下落到左侧封面底边附近（保留至少 2dp 在手势条安全区之上），释放更多显示高度。
+            val coverBoxHeight = (maxHeight - 56.dp - 18.dp).coerceAtLeast(0.dp)
+            val coverVisualTop = 56.dp + (coverBoxHeight - coverPlayVisible) / 2f
+            val coverVisualBottom = coverVisualTop + coverPlayVisible
+            val rightColumnTopPadding = (coverVisualTop - 6.dp).coerceIn(38.dp, 50.dp)
+            val rightColumnBottomPadding = (maxHeight - coverVisualBottom - 8.dp).coerceAtLeast(2.dp)
+
             val page = nowPageLambda()
-            val paneFadeIn = fadeIn(animationSpec = tween(durationMillis = 260))
-            val paneFadeOut = fadeOut(animationSpec = tween(durationMillis = 200))
+
+            // 歌词页底部 4 图标显隐弹簧（与竖屏 BottomDock 完全同一套弹簧/缩放/透明度/位移曲线）：
+            // 非歌词页常显；歌词页由 showControl 驱动（上滑歌词或 2.5s 静默隐藏，点按/下滑歌词唤醒）。
+            val phoneBottomDockMotion = rememberPlayerControlLayeredMotion(
+                visible = page != Lyric || showControl.value,
+                snapImmediately = showMiniPlayer,
+            )
+            val bottomDockSlideDistancePx = with(density) {
+                PlayerControlMotionTier.BottomDock.slideDistanceDp.dp.toPx()
+            }
+            val bottomOcclusion = remember { PlayerControlOcclusion() }
+            val phoneHiddenTapRegion = remember { PlayerHiddenControlTapRegion() }
+            var bottomDockHeightPx by remember { mutableIntStateOf(0) }
+            val bottomDockReserve = if (bottomDockHeightPx > 0) {
+                with(density) { bottomDockHeightPx.toDp() }
+            } else {
+                48.dp
+            }
+
+            val phoneLyricAlpha = remember { Animatable(if (page == Lyric) 1f else 0f) }
+            val phoneListAlpha = remember { Animatable(if (page == PlayingList) 1f else 0f) }
+            val phoneCommentAlpha = remember { Animatable(if (page == Comment) 1f else 0f) }
+            LaunchedEffect(page, showMiniPlayer) {
+                if (showMiniPlayer) {
+                    phoneLyricAlpha.snapTo(if (page == Lyric) 1f else 0f)
+                    phoneListAlpha.snapTo(if (page == PlayingList) 1f else 0f)
+                    phoneCommentAlpha.snapTo(if (page == Comment) 1f else 0f)
+                } else {
+                    launch {
+                        phoneLyricAlpha.animateTo(
+                            if (page == Lyric) 1f else 0f,
+                            PlayerControlsFadeSpec
+                        )
+                    }
+                    launch {
+                        phoneListAlpha.animateTo(
+                            if (page == PlayingList) 1f else 0f,
+                            PlayerControlsFadeSpec
+                        )
+                    }
+                    launch {
+                        phoneCommentAlpha.animateTo(
+                            if (page == Comment) 1f else 0f,
+                            PlayerControlsFadeSpec
+                        )
+                    }
+                }
+            }
 
             // 封面：左缘按红框取 start=49dp（播放态内缩 4dp 后视觉左缘≈53dp），
-            // 在内容区垂直居中；不再作为 Row 子项，避免右列高度反过来封顶封面。
+            // 在原 top=56.dp / bottom=18.dp 区域内垂直居中；不再作为 Row 子项，避免右列高度反过来封顶封面。
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 49.dp)
+                    .fillMaxSize()
+                    .padding(top = 56.dp, bottom = 18.dp)
             ) {
-                LandscapeAlbumCover(
-                    coverSize = coverSize,
-                    breathInsetMax = breathInsetMax,
-                    breathInsetMin = playInset,
-                    topPadding = 0.dp,
-                    isPlayingStatusLambda = isPlayingStatusLambda,
-                    thisMusicPlayingLambda = thisMusicPlayingLambda,
-                    albumCoverCoordsOnChanged = albumCoverCoordsOnChanged,
-                    albumCoverSuppressed = albumCoverSuppressed,
-                    coverState = coverState,
-                    // 单击封面 = 开/关歌词
-                    onCoverClick = onLyrics,
-                    dynamicCoverActive = dynamicCoverActive
-                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 49.dp)
+                ) {
+                    LandscapeAlbumCover(
+                        coverSize = coverSize,
+                        breathInsetMax = breathInsetMax,
+                        breathInsetMin = playInset,
+                        topPadding = 0.dp,
+                        isPlayingStatusLambda = isPlayingStatusLambda,
+                        thisMusicPlayingLambda = thisMusicPlayingLambda,
+                        albumCoverCoordsOnChanged = albumCoverCoordsOnChanged,
+                        albumCoverSuppressed = albumCoverSuppressed,
+                        coverState = coverState,
+                        // 单击封面 = 开/关歌词
+                        onCoverClick = onLyrics,
+                        dynamicCoverActive = dynamicCoverActive
+                    )
+                }
             }
 
             Row(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = rightColumnTopPadding, bottom = rightColumnBottomPadding),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // 右列起点固定在参考图位置（标题左缘≈427dp）：封面 49dp + 占位 313dp + 空档 34dp
@@ -1035,82 +1198,156 @@ private fun NowPlayingLandscapePhone(
                         .padding(end = 27.dp)
                 ) {
                     LandscapeTitleBlock(
-                        // 歌词页：把标题块与下方区域的间距从 20dp 收到 4dp，让歌词区向上
-                        // 延伸到歌手名那一行（用户：区域上方再延伸一点、到歌手名那块儿）；
-                        // 其他页（Album/队列）保持 20dp，不动已调好的控件间距。
+                        // 固定底距 6.dp（PlayerControl 内部另补 14.dp 维持原 20.dp 观感）：
+                        // 切换 Album ↔ 歌词/队列/评论 时标题与淡出中的控件均零跳动。
+                        // 左右统一 26.dp，与进度条（25dp）、评论输入框（26dp）、歌词（10+16=26dp）和底栏严格齐平。
                         modifier = Modifier
-                            .padding(bottom = if (page == Lyric) 4.dp else 20.dp)
-                            .padding(horizontal = 32.dp),
+                            .padding(bottom = 6.dp)
+                            .padding(horizontal = 26.dp),
                         thisMusicPlayingLambda = thisMusicPlayingLambda,
+                        page = page,
+                        interactive = !showMiniPlayer,
                         onOpenArtist = onOpenArtist,
-                        onOpenAlbum = onOpenAlbum
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenEqualizer = onOpenEqualizer,
                     )
 
-                    // 控件区 / 歌词 / 队列。不用水平滑入：手机横屏这块区域
-                    // 本来就在屏内，滑进来反而像整页在动。
+                    // 控件区 / 歌词 / 队列 / 评论 + 底部悬浮入口行：
+                    // - 歌词页铺满整块剩余高度，底栏（zIndex=2f）盖在上面并通过 playerLyricsControlMask 随底栏同频收放；
+                    // - 控件 / 队列 / 评论页保留 bottomDockReserve，避免与底栏重叠。
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                     ) {
-                        val controlsAlphaState = animateFloatAsState(
-                            targetValue = if (page == Album) 1f else 0f,
-                            // snap：控件（含音量条/进度条）走 overlayEffect 的 Plus 提亮，
-                            // 若让 alpha 经 tween 中间态会被渲染进离屏层→Plus 失效、
-                            // 途中偏暗、结束才变亮。直接到位即无该过渡。
-                            animationSpec = snap(),
-                            label = "PhoneLandscapeControlsAlpha"
-                        )
-
-                        // 控件常驻组合：进度轮询与滑块位置都挂在它身上。
-                        // 这里用 alpha 收起而不是 AnimatedVisibility：后者的 content
-                        // 退场后会离开组合，sliderPosition（普通 remember）随之丢失，
-                        // 切回 Album 会看到进度条从 0 重新长到当前进度。
-                        PlayerControl(
-                            isPlayingLambda = isPlayingStatusLambda,
-                            isPlayingOnChanged = isPlayingOnChanged,
-                            onPrevious = onPrevious,
-                            onStatus = onStatus,
-                            onNext = onNext,
-                            onSeek = onSeek,
-                            onSlider = onSlider,
-                            shuffleModeEnabledLambda = { shuffleModeEnabled.value },
-                            onShuffleChanged = { shuffleModeEnabled.value = it },
-                            repeatModeLambda = { repeatMode.intValue },
-                            onRepeatChanged = { repeatMode.intValue = it },
-                            transportExpands = true,
-                            showShuffleRepeat = false,
-                            showBottomRow = false,
-                            transportSpacing = 56.dp,
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { alpha = controlsAlphaState.value },
-                            onWhile = onWhile,
-                            onControlGesture = onControlGesture,
-                            active = !showMiniPlayer
-                        )
-
-                        if (page != Album) {
-                            // 收起期间挡住控件触摸：看不见但还能点的播放键不能留。
-                            // 放在歌词/队列之前，上层面板仍然吃得到自己的手势。
-                            Box(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = {}
-                                    )
+                                .zIndex(if (page != Lyric) 1f else 0f)
+                                .padding(bottom = bottomDockReserve)
+                        ) {
+                            val controlsAlphaState = rememberPlayerControlsFadeAlpha(
+                                visible = page == Album,
+                                snapImmediately = showMiniPlayer,
+                                label = "PhoneLandscapeControlsAlpha",
                             )
+
+                            // 控件常驻组合：进度轮询与滑块位置都挂在它身上。
+                            // 使用 playerControlFadeHost（ModulateAlpha + 稳态撤层 + 隐态零 place）：
+                            // - 切换页时与右侧面板同走 220ms FastOutSlowInEasing 平滑交叉淡入淡出；
+                            // - ModulateAlpha 保持 overlayEffect Plus 加性提亮不发灰；
+                            // - 隐态跳过 place，零绘制开销且保留 sliderPosition 不重置。
+                            PlayerControl(
+                                isPlayingLambda = isPlayingStatusLambda,
+                                isPlayingOnChanged = isPlayingOnChanged,
+                                onPrevious = onPrevious,
+                                onStatus = onStatus,
+                                onNext = onNext,
+                                onSeek = onSeek,
+                                onSlider = onSlider,
+                                shuffleModeEnabledLambda = { shuffleModeEnabled.value },
+                                onShuffleChanged = { shuffleModeEnabled.value = it },
+                                repeatModeLambda = { repeatMode.intValue },
+                                onRepeatChanged = { repeatMode.intValue = it },
+                                transportExpands = true,
+                                showShuffleRepeat = false,
+                                showBottomRow = false,
+                                transportSpacing = 56.dp,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = 14.dp)
+                                    .playerControlFadeHost(
+                                        opacity = { controlsAlphaState.value },
+                                    ),
+                                onWhile = onWhile,
+                                onControlGesture = onControlGesture,
+                                active = !showMiniPlayer
+                            )
+
+                            if (page != Album) {
+                                // 收起期间挡住控件触摸：看不见但还能点的播放键不能留。
+                                // 放在歌词/队列之前，上层面板仍然吃得到自己的手势。
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = {}
+                                        )
+                                )
+                            }
+
+                            KeepAliveSubPageHost(
+                                isSelected = page == PlayingList,
+                                isVisible = { page == PlayingList || phoneListAlpha.value > 0.001f },
+                                modifier = Modifier.graphicsLayer { alpha = phoneListAlpha.value }
+                            ) {
+                                PlayerQueuePage(
+                                    shuffleModeEnabledLambda = { shuffleModeEnabled.value },
+                                    shuffleModeOnChanged = { shuffleModeEnabled.value = it },
+                                    repeatModeLambda = { repeatMode.intValue },
+                                    repeatModeOnChanged = { repeatMode.intValue = it },
+                                    thisMusicPlayingLambda = thisMusicPlayingLambda,
+                                    horizontalPadding = 16.dp,
+                                    heightFraction = 1f,
+                                    modifier = Modifier.fillMaxSize(),
+                                    active = !showMiniPlayer && page == PlayingList,
+                                    selected = !showMiniPlayer && page == PlayingList,
+                                    inlineCurrent = false,
+                                    landscapeHeader = false,
+                                )
+                            }
+
+                            KeepAliveSubPageHost(
+                                isSelected = page == Comment,
+                                isVisible = { page == Comment || phoneCommentAlpha.value > 0.001f },
+                                modifier = Modifier.graphicsLayer { alpha = phoneCommentAlpha.value }
+                            ) {
+                                SongCommentsPanel(
+                                    hash = thisMusicPlayingLambda()?.kugouHash(),
+                                    onOpenLogin = onOpenLogin,
+                                    modifier = Modifier.fillMaxSize(),
+                                    active = !showMiniPlayer && page == Comment,
+                                )
+                            }
                         }
 
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = page == Lyric,
-                            enter = paneFadeIn,
-                            exit = paneFadeOut,
-                            modifier = Modifier.fillMaxSize()
+                        KeepAliveSubPageHost(
+                            isSelected = page == Lyric,
+                            isVisible = { page == Lyric || phoneLyricAlpha.value > 0.001f },
+                            zIndex = if (page == Lyric) 1f else 0f,
+                            modifier = Modifier.graphicsLayer { alpha = phoneLyricAlpha.value }
                         ) {
-                            Box(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .playerHiddenControlsTapToReveal(
+                                        region = phoneHiddenTapRegion,
+                                        hidden = { page == Lyric && !showControl.value },
+                                        onReveal = {
+                                            showControl.value = true
+                                            lastClickTime.longValue = TimeUtils.getNowMills()
+                                        },
+                                    )
+                                    .playerLyricsControlMask(
+                                        occlusion = bottomOcclusion,
+                                        opacity = {
+                                            computeTierAlpha(
+                                                phoneBottomDockMotion.progressOf(PlayerControlMotionTier.BottomDock)
+                                            )
+                                        },
+                                        translationY = {
+                                            computeTierSlideOffsetY(
+                                                progress = phoneBottomDockMotion.progressOf(PlayerControlMotionTier.BottomDock),
+                                                slideDistancePx = bottomDockSlideDistancePx,
+                                            )
+                                        },
+                                        featherTop = 18.dp,
+                                        featherBottom = 16.dp,
+                                        featherSides = 12.dp,
+                                    )
+                            ) {
                                 Lyric(
                                     lyricState = lyricState,
                                     lrcEntries = lrcEntries,
@@ -1124,6 +1361,13 @@ private fun NowPlayingLandscapePhone(
                                     },
                                     topSpacerHeight = 0.dp,
                                     topSpacerWithStatusBar = false,
+                                    // 库内部左右留白 16dp + 10dp = 26dp，与标题/输入框/底栏对齐同一条左右网格线
+                                    startInset = 10.dp,
+                                    endInset = 10.dp,
+                                    controlOcclusion = bottomOcclusion,
+                                    controlVisibility = {
+                                        phoneBottomDockMotion.progressOf(PlayerControlMotionTier.BottomDock)
+                                    },
                                     modifier = Modifier.fillMaxSize(),
                                     active = !showMiniPlayer && page == Lyric,
                                     isPlaying = isPlayingStatusLambda
@@ -1131,80 +1375,98 @@ private fun NowPlayingLandscapePhone(
                             }
                         }
 
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = page == PlayingList,
-                            enter = paneFadeIn,
-                            exit = paneFadeOut,
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            PlayingList(
-                                shuffleModeEnabledLambda = { shuffleModeEnabled.value },
-                                shuffleModeOnChanged = { shuffleModeEnabled.value = it },
-                                repeatModeLambda = { repeatMode.intValue },
-                                repeatModeOnChanged = { repeatMode.intValue = it },
-                                thisMusicPlayingLambda = thisMusicPlayingLambda,
-                                heightFraction = 1f,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = page == Comment,
-                            enter = paneFadeIn,
-                            exit = paneFadeOut,
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            SongCommentsPanel(
-                                hash = thisMusicPlayingLambda()?.kugouHash(),
-                                onOpenLogin = onOpenLogin,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
-
-                    // 底部行：歌词入口 / 输出设备 / 队列入口（评论入口按设置与曲目可用性插入）。
-                    //
-                    // 用等分权重而不是 SpaceBetween：各按钮原始宽度并不相同——入口是 56dp
-                    // 槽位、AirPlay 按内容自适应——SpaceBetween 只均分「剩余空隙」，中心距
-                    // 会不均（实测 378/321/354px）。等分后中心落在各槽位正中，间距由构造保证一致。
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .alpha(0.4f)
-                            .padding(horizontal = 25.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // AirPlay 是 RowScope 扩展，套进 Box 后隐式接收者失效，
-                        // 这里先捕获本 Row 的 receiver 再传进去。
-                        val rowScope = this
-
-                        LyricsEntryButton(
-                            modifier = Modifier.weight(1f),
-                            onLyrics = onLyrics,
-                            nowPage = nowPageLambda
-                        )
-
-                        // 本地歌曲没有评论资源：入口不出现；设置开关关闭同样隐藏
-                        if (SettingsLibrary.NowPlayingShowCommentsEntry && thisMusicPlayingLambda()?.kugouHash() != null) {
-                            CommentEntryButton(
-                                modifier = Modifier.weight(1f),
-                                onComments = onComments,
-                                nowPage = nowPageLambda
-                            )
-                        }
-
+                        // 底部行：歌词入口 / 输出设备 / 队列入口（评论入口按设置与曲目可用性插入）。
+                        // 外层静止容器钉在 zIndex=2f 并锁定已测高度，隐藏跳过 place 时绝不塌成 0 高度，
+                        // 确保遮罩边界与隐藏态点按唤醒区域始终精确；内层按竖屏 BottomDock 弹簧退场/回弹。
                         Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.Center
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .zIndex(2f)
+                                .fillMaxWidth()
+                                .then(
+                                    if (bottomDockHeightPx > 0) {
+                                        Modifier.heightIn(min = with(density) { bottomDockHeightPx.toDp() })
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .playerControlBounds(bottomOcclusion)
+                                .onGloballyPositioned { coords ->
+                                    if (coords.size.height > 0) {
+                                        phoneHiddenTapRegion.bounds = coords.boundsInRoot()
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            rowScope.AirPlay(fill = false)
-                        }
+                            if (page == Lyric && showControl.value) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = {}
+                                        )
+                                )
+                            }
 
-                        QueueEntryButton(
-                            modifier = Modifier.weight(1f),
-                            onPlaylist = onPlaylist,
-                            nowPage = nowPageLambda
-                        )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .playerControlKeepAliveHost(
+                                        visible = {
+                                            page != Lyric ||
+                                                phoneBottomDockMotion.progressOf(PlayerControlMotionTier.BottomDock) > 0.001f ||
+                                                phoneBottomDockMotion.isTierRunning(PlayerControlMotionTier.BottomDock)
+                                        },
+                                    )
+                                    .onGloballyPositioned { coords ->
+                                        if (coords.size.height > 0 && coords.size.height != bottomDockHeightPx) {
+                                            bottomDockHeightPx = coords.size.height
+                                        }
+                                    }
+                                    .playerControlMotionTier(
+                                        motion = phoneBottomDockMotion,
+                                        tier = PlayerControlMotionTier.BottomDock,
+                                    )
+                                    .overlayEffect { 0.4f }
+                                    .padding(horizontal = 26.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // AirPlay 是 RowScope 扩展，套进 Box 后隐式接收者失效，
+                                // 这里先捕获本 Row 的 receiver 再传进去。
+                                val rowScope = this
+
+                                LyricsEntryButton(
+                                    modifier = Modifier.width(36.dp),
+                                    onLyrics = onLyrics,
+                                    nowPage = nowPageLambda
+                                )
+
+                                // 本地歌曲没有评论资源：入口不出现；设置开关关闭同样隐藏
+                                if (SettingsLibrary.NowPlayingShowCommentsEntry && thisMusicPlayingLambda()?.kugouHash() != null) {
+                                    CommentEntryButton(
+                                        modifier = Modifier.width(36.dp),
+                                        onComments = onComments,
+                                        nowPage = nowPageLambda
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier.widthIn(min = 36.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    rowScope.AirPlay(fill = false)
+                                }
+
+                                QueueEntryButton(
+                                    modifier = Modifier.width(36.dp),
+                                    onPlaylist = onPlaylist,
+                                    nowPage = nowPageLambda
+                                )
+                            }
+                        }
                     }
                 }
             }

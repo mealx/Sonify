@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,7 +27,9 @@ import yos.music.player.ui.widgets.basic.FavoriteStarGutter
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongAddToPlaylistButton
+import yos.music.player.ui.widgets.basic.SongNameField
 import yos.music.player.ui.widgets.basic.SongSwipeableWrapper
+import yos.music.player.ui.widgets.basic.copySongName
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -38,9 +39,13 @@ fun /*LazyItemScope.*/MusicList(
     startPadding: Dp = horizontalPadding,
     endPadding: Dp = horizontalPadding,
     onLongClick: (() -> Unit)? = null,
+    // 行尾三竖点菜单里的「从歌单移除」；默认跟随 onLongClick，特殊页面（如「我喜欢」）可单独置空隐藏
+    onMenuDelete: (() -> Unit)? = onLongClick,
     enableSwipeRight: Boolean = true,
     enableSwipeLeft: Boolean = false,
     onSwipeRemove: (() -> Unit)? = null,
+    // 左滑改为「取消喜爱」外观但保留整行收起动画（由 onSwipeRemove 执行取消喜爱）
+    swipeUnfavoriteRemove: Boolean = false,
     showFavoriteStar: Boolean = true,
     itemClick: () -> Unit
 ) {
@@ -115,11 +120,14 @@ LaunchedEffect(Unit) {
     // "能播却灰"。真实不可播的歌交给播放失败链路（跳歌 + 提示），见 skipPastUnplayable。
     // 行点击与行尾菜单的「播放」都直接进播放，不做前置拦截。
     val playAction: () -> Unit = itemClick
+    val sourceKey = music.mediaId ?: music.uri
+    val artists = music.artistsName
     SongSwipeableWrapper(
         music = music,
         enableSwipeRight = enableSwipeRight,
         enableSwipeLeft = enableSwipeLeft && onSwipeRemove != null,
         onSwipeRemove = onSwipeRemove,
+        unfavoriteRemove = swipeUnfavoriteRemove,
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -153,7 +161,8 @@ LaunchedEffect(Unit) {
                 ) {
                     Text(
                         text = music.title ?: defaultTitle,
-                        modifier = Modifier.padding(bottom = 1.dp),
+                        modifier = Modifier.padding(bottom = 1.dp)
+                            .copySongName(music.title, SongNameField.Title, itemClick, sourceKey = sourceKey),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         fontSize = 16.sp,
@@ -164,7 +173,8 @@ LaunchedEffect(Unit) {
                         defaultColor = LocalContentColor.current.copy(alpha = 0.5f)
                     ).color
                     Text(
-                        text = music.artistsName ?: defaultArtistsName,
+                        text = artists ?: defaultArtistsName,
+                        modifier = Modifier.copySongName(artists, SongNameField.Artist, itemClick, sourceKey = sourceKey),
                         // 用颜色 alpha 代替 Modifier.alpha(0.5f)：后者会给每行文字套一个离屏图层，
                         // 逐帧重绘时每行多一次 saveLayer（trace: "alpha caused saveLayer *x57"）。
                         color = artistColor,
@@ -176,7 +186,7 @@ LaunchedEffect(Unit) {
                 }
 
                 // 歌曲行尾三竖点操作菜单（在线与本地歌曲共用）
-                SongAddToPlaylistButton(music = music, onPlay = playAction, onDelete = onLongClick)
+                SongAddToPlaylistButton(music = music, onPlay = playAction, onDelete = onMenuDelete)
             }
 
             FavoriteStarGutter(

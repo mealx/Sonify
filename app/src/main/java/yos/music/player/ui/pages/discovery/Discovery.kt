@@ -1,9 +1,10 @@
 package yos.music.player.ui.pages.discovery
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,12 +17,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,10 +35,20 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,10 +86,12 @@ import androidx.compose.material.icons.filled.MoreVert
 import io.github.alexzhirkevich.cupertino.icons.CupertinoIcons
 import io.github.alexzhirkevich.cupertino.icons.outlined.PersonCropCircle
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import yos.music.player.R
 import yos.music.player.code.MediaController
+import yos.music.player.data.libraries.BottomBarLayoutLogic
+import yos.music.player.data.libraries.BottomBarLayoutStore
 import yos.music.player.data.libraries.HomeLayoutStore
 import yos.music.player.data.libraries.HomeSectionId
 import yos.music.player.data.libraries.YosMediaItem
@@ -117,13 +131,14 @@ import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.ShadowImage
 import yos.music.player.ui.widgets.basic.SharedCoverStyle
 import yos.music.player.ui.widgets.basic.SkeletonShimmer
-import yos.music.player.ui.widgets.basic.prefetchCover
-import yos.music.player.ui.widgets.basic.preloadRawCover
+import yos.music.player.ui.widgets.basic.LocalSonifyStablePaneWidthDp
+import yos.music.player.ui.widgets.basic.bucketShadowImageDisplayPx
 import yos.music.player.ui.widgets.basic.rememberSkeletonShimmer
+import yos.music.player.ui.widgets.basic.AdaptiveWidthContainer
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.calculateAdaptiveImageLayout
-import yos.music.player.ui.widgets.mochi.MochiHorizontalScrollBox
+import yos.music.player.ui.widgets.mochi.MochiSprings
 import yos.music.player.ui.widgets.mochi.mochiHorizontalOverscroll
 import yos.music.player.ui.widgets.mochi.rememberMochiPagerFlingBehavior
 
@@ -149,12 +164,39 @@ internal val DiscoveryRailSnapDistance = PagerSnapDistance.atMost(Int.MAX_VALUE)
 fun Discovery(
     navController: NavController,
     onOpenSettings: (() -> Unit)? = null,
+    onOpenSearch: (() -> Unit)? = null,
     onOpenOnlinePlaylist: ((PlaylistSelection) -> Unit)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
+    // 所有轨道都和列表等宽。在手机上只做一次约束子组合，横排进入视口时直接使用同一宽度。
+    // 平板仍由 AdaptiveWidthContainer 选取侧栏形变时的稳定窗格宽度。
+    AdaptiveWidthContainer(Modifier.fillMaxSize()) { width ->
+        CompositionLocalProvider(LocalSonifyStablePaneWidthDp provides width) {
+            DiscoveryFeed(
+                width, navController, onOpenSettings, onOpenSearch, onOpenOnlinePlaylist,
+                sharedTransitionScope, animatedVisibilityScope
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun DiscoveryFeed(
+    width: Dp,
+    navController: NavController,
+    onOpenSettings: (() -> Unit)?,
+    onOpenSearch: (() -> Unit)?,
+    onOpenOnlinePlaylist: ((PlaylistSelection) -> Unit)?,
+    sharedTransitionScope: SharedTransitionScope?,
+    animatedVisibilityScope: AnimatedVisibilityScope?
+) {
     val openSettings = onOpenSettings ?: { navController.toUI(UI.Settings.Main) }
+    val openSearch = onOpenSearch ?: { NavGuard.run { navController.toUI(UI.Search) } }
     val openOnlinePlaylist = onOpenOnlinePlaylist ?: { selection: PlaylistSelection -> navController.navigate(selection.toRoute()) }
+    val bottomBarTabs by BottomBarLayoutStore.tabs
+    val showSearchShortcut = BottomBarLayoutLogic.shouldShowHomeSearchShortcut(bottomBarTabs)
     val rankList = DiscoveryObject.rankList
     val status = DiscoveryObject.status
     val newSongs = DiscoveryObject.newSongs
@@ -170,16 +212,6 @@ fun Discovery(
     val nicheSongs = DiscoveryObject.nicheTreasureSongs
     val nicheStatus = DiscoveryObject.nicheTreasureSongsStatus
     val scope = rememberCoroutineScope()
-
-    // 私人电台：与「音乐画廊」页共享同一条 FM 队列（PersonalFmObject 是进程级单例）。
-    // 这里只读数组与加载态，拉取由板块自己 ensureLoaded() 触发。
-    val fmSongs = PersonalFmObject.songs.value
-    val fmStatus = when {
-        PersonalFmObject.loadError.value != null -> "error:" + PersonalFmObject.loadError.value
-        fmSongs.isNotEmpty() -> "ok"
-        PersonalFmObject.loading.value -> "loading"
-        else -> "empty"
-    }
 
     // VIP 专属推荐点击：整列表进 Media3 队列，从被点击的 index 开始（URL 惰性解析）
     fun playVipRecommendAt(index: Int) {
@@ -222,8 +254,7 @@ fun Discovery(
     }
 
     // 数据加载全部交给 DiscoveryObject（进程级单飞 + 启动即预加载）：
-    // 冷启动时 Application 已经在拉五个板块，页面只需在「用户重选 Home Tab /
-    // 回前台 / 操作完成」时补一次强制刷新。
+    // 冷启动时 Application 已预加载各板块，页面仅在「已在主页根页再次点击主页 Tab」或「下拉」时执行全量刷新。
     val discoveryRevision = KugouSyncCoordinator.discoveryRevision.value
     val authVersion = KugouAccountState.authVersion
     val refreshing = remember("Discovery_refreshing") { mutableStateOf(false) }
@@ -248,76 +279,57 @@ fun Discovery(
         }
     }
 
-    // 全部区块加载完成后收起下拉刷新指示器
-    LaunchedEffect(
-        status.value,
-        newSongsStatus.value,
-        newAlbumsStatus.value,
-        recommendPlaylistsStatus.value,
-        everyStatus.value,
-        vipStatus.value,
-        nicheStatus.value
-    ) {
-        if (refreshing.value && DiscoveryObject.allSettled()) refreshing.value = false
-    }
-
-    // 卡片封面预热：与真实卡片同档位（HIGH/400px），数据一到位就把前几屏的封面解码好，
-    // 避免卡片入场时先闪一帧占位图再淡入。
-    val prewarmContext = LocalContext.current
-    LaunchedEffect(
-        recommendPlaylists.value,
-        newAlbums.value,
-        rankList.value,
-        newSongs.value,
-        everySongs.value,
-        vipSongs.value,
-        nicheSongs.value,
-        fmSongs.size
-    ) {
-        val highUrls = buildList {
-            addAll(vipSongs.value.take(4).mapNotNull { it.artworkUrl })
-            addAll(nicheSongs.value.take(4).mapNotNull { it.artworkUrl })
-            addAll(recommendPlaylists.value.take(6).map { it.artworkUrl })
-            addAll(newAlbums.value.take(6).map { it.coverUrl })
-            addAll(rankList.value.take(6).map { it.coverUrl })
-            // 私人电台：预热前 3 张圆封面（可见窗口）。
-            // prefetchCover 用 "$url|HIGH" 键，CircleCover 的 ImageRequest 必须
-            // 用同一套 coverCacheKey 才能真正命中，否则只是白发一次请求。
-            addAll(fmSongs.take(3).map { it.artworkUrl })
-        }
-        highUrls.forEach { prefetchCover(prewarmContext, it) }
-        yos.music.player.data.objects.RecommendBlurCache.warmUp(
-            prewarmContext,
-            vipSongs.value.take(4).mapNotNull { it.artworkUrl }
-        )
-
-        newSongs.value.take(8).forEach {
-            yos.music.player.ui.widgets.basic.prefetchCoverLow(prewarmContext, it.artworkUrl)
-        }
-        everySongs.value.take(8).forEach {
-            yos.music.player.ui.widgets.basic.prefetchCoverLow(prewarmContext, it.artworkUrl)
+    // 仅在刷新期间观察完成信号，单个板块加载完成时不用重新组合整页。
+    LaunchedEffect(refreshing.value) {
+        if (refreshing.value) {
+            snapshotFlow { DiscoveryObject.allSettled() }.first { it }
+            refreshing.value = false
         }
     }
 
-    // ---------- 主页自定义（Home Layout） ----------
-    val layout by HomeLayoutStore.sections // 顶层读取，规避 state-read-scope-trap
-    val listStateBrowse = rememberLazyListState()
-    val visibleSections = layout.filter { it.visible }
+    val layout by HomeLayoutStore.sections
+    val visibleSections = remember(layout) {
+        layout.mapNotNull { if (it.visible) HomeSectionId.fromKey(it.id) else null }
+    }
+    // 提前准备约一个板块，并保留刚滚走的板块供回滑复用，避免常驻整页。
+    val listStateBrowse = rememberLazyListState(
+        cacheWindow = remember { LazyLayoutCacheWindow(ahead = 320.dp, behind = 320.dp) }
+    )
+    val fmVisible = remember(listStateBrowse) {
+        derivedStateOf {
+            val info = listStateBrowse.layoutInfo
+            info.visibleItemsInfo.any { item ->
+                item.key == "PersonalFmSection" && fmIntersectsViewport(
+                    item.offset, item.size, info.viewportStartOffset, info.viewportEndOffset
+                )
+            }
+        }
+    }
+    val railLayout = remember(width) {
+        calculateAdaptiveImageLayout(width, startPadding = 20.dp, endPadding = 20.dp)
+    }
+    val coverSizePx = with(LocalDensity.current) {
+        bucketShadowImageDisplayPx(railLayout.itemSize.roundToPx())
+    }
+    DiscoveryCoverPreloads(visibleSections, railLayout.itemCount, coverSizePx)
 
-    // 骨架屏扫光：整页共用一条动画（各块相位同步，视觉上是一道光扫过整屏）。
-    // 只在"确实还有板块会显示骨架"时创建——数据全到位后无限动画会白跑，是纯粹的掉帧来源。
-    // 判据必须与 DiscoverySectionSlot 里 pending 的定义完全一致：上游明确返回空
-    // （status=="empty"）或报错的板块不显示骨架，否则那两种情况会让动画永远跑下去。
-    val anySectionPending =
-        sectionShowsSkeleton(vipSongs.value, vipStatus.value) ||
-            sectionShowsSkeleton(nicheSongs.value, nicheStatus.value) ||
-            sectionShowsSkeleton(recommendPlaylists.value, recommendPlaylistsStatus.value) ||
-            sectionShowsSkeleton(newSongs.value, newSongsStatus.value) ||
-            sectionShowsSkeleton(newAlbums.value, newAlbumsStatus.value) ||
-            sectionShowsSkeleton(rankList.value, status.value) ||
-            sectionShowsSkeleton(everySongs.value, everyStatus.value) ||
-            // 私人电台：正在首拉且一首都没到 → 显示骨架（与下方 slot 的判据同源）
-            sectionShowsSkeleton(fmSongs, fmStatus)
+    // 与各 slot 使用同一判据，只在可见板块的整体骨架开关变化时才通知页面。
+    val anySectionPending by remember(visibleSections) {
+        derivedStateOf {
+            visibleSections.any { section ->
+                when (section) {
+                    HomeSectionId.VipRecommend -> sectionShowsSkeleton(vipSongs.value, vipStatus.value)
+                    HomeSectionId.NicheTreasure -> sectionShowsSkeleton(nicheSongs.value, nicheStatus.value)
+                    HomeSectionId.RecommendPlaylists -> sectionShowsSkeleton(recommendPlaylists.value, recommendPlaylistsStatus.value)
+                    HomeSectionId.NewSongs -> sectionShowsSkeleton(newSongs.value, newSongsStatus.value)
+                    HomeSectionId.NewAlbums -> sectionShowsSkeleton(newAlbums.value, newAlbumsStatus.value)
+                    HomeSectionId.Rank -> sectionShowsSkeleton(rankList.value, status.value)
+                    HomeSectionId.EverydayRecommend -> sectionShowsSkeleton(everySongs.value, everyStatus.value)
+                    HomeSectionId.PersonalFm -> sectionShowsSkeleton(PersonalFmObject.songs.value, homeFmStatus())
+                }
+            }
+        }
+    }
     // 关闭要宽限一个完整退场时长：pending 变 false 时骨架还在跑 fadeOut
     // （80ms 延迟 + 280ms 淡出），动画若立刻销毁，退场途中扫光会突然定格。
     // 与之前删掉的「骨架延迟卸载」不同：这里只控制动画是否创建、不影响骨架显隐，
@@ -342,9 +354,9 @@ fun Discovery(
                     visibleSections.forEachIndexed { sectionIndex, cfg ->
                         // 启动浮现的第几块：0 是大标题，所以板块从 1 起。
                         val revealIndex = sectionIndex + 1
-                        when (HomeSectionId.fromKey(cfg.id)) {
+                        when (cfg) {
         // ① VIP 专属推荐横向大卡列表（取色模糊背景，无数据走骨架屏）
-                            HomeSectionId.VipRecommend -> item("VipRecommendSection") {
+                            HomeSectionId.VipRecommend -> item("VipRecommendSection", contentType = "home_vip") {
             DiscoverySectionSlot(
                 hasData = vipSongs.value.isNotEmpty(),
                 status = vipStatus.value,
@@ -375,10 +387,10 @@ fun Discovery(
         // 与其它板块不同的是它自己画标题行（DiscoverySectionHeader），因为色域必须
         // 从标题下方就开始，而统一的 discover 槽位会在内容和标题之间插 24dp 间距，
         // 那会让色域与标题之间出现一条明显的断层——正是这次要消除的"卡片感"。
-                            HomeSectionId.PersonalFm -> item("PersonalFmSection") {
+                            HomeSectionId.PersonalFm -> item("PersonalFmSection", contentType = "home_fm") {
             DiscoverySectionSlot(
-                hasData = fmSongs.isNotEmpty(),
-                status = fmStatus,
+                hasData = PersonalFmObject.songs.value.isNotEmpty(),
+                status = homeFmStatus(),
                 shimmer = shimmer,
                 revealIndex = revealIndex,
                 // 未登录时给引导文案（抄 PersonalFmDetail 的同款分支）；
@@ -392,13 +404,14 @@ fun Discovery(
                 skeleton = { HomeSkeletonPersonalFm(shimmer) }
             ) {
                 PersonalFmHomeSection(
-                    onOpenDetail = { navController.toUI(UI.PersonalFmDetail) }
+                    onOpenDetail = { navController.toUI(UI.PersonalFmDetail) },
+                    isVisible = { fmVisible.value }
                 )
             }
         }
 
         // ③ 每日推荐（样式与「新歌精选」一致：横向分页多列歌曲行；空态/报错不再静默消失）
-                            HomeSectionId.EverydayRecommend -> item("EverydayRecommendSection") {
+                            HomeSectionId.EverydayRecommend -> item("EverydayRecommendSection", contentType = "home_songs") {
             DiscoverySectionSlot(
                 hasData = everySongs.value.isNotEmpty(),
                 status = everyStatus.value,
@@ -423,7 +436,7 @@ fun Discovery(
         }
 
         // ④ 小众宝藏佳作（左侧竖向封面 + 右侧 Music Story 提取色排版）
-                            HomeSectionId.NicheTreasure -> item("NicheTreasureSection") {
+                            HomeSectionId.NicheTreasure -> item("NicheTreasureSection", contentType = "home_story") {
             DiscoverySectionSlot(
                 hasData = nicheSongs.value.isNotEmpty(),
                 status = nicheStatus.value,
@@ -450,7 +463,7 @@ fun Discovery(
         }
 
         // ③ 精选歌单
-                            HomeSectionId.RecommendPlaylists -> item("RecommendPlaylistSection") {
+                            HomeSectionId.RecommendPlaylists -> item("RecommendPlaylistSection", contentType = "home_squares") {
             DiscoverySectionSlot(
                 hasData = recommendPlaylists.value.isNotEmpty(),
                 status = recommendPlaylistsStatus.value,
@@ -469,15 +482,9 @@ fun Discovery(
                         onClick = { navController.toUI(UI.RecommendPlaylistsDetail) }
                     )
 
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val railLayout = calculateAdaptiveImageLayout(
-                            containerWidth = maxWidth,
-                            startPadding = 20.dp,
-                            endPadding = 20.dp
-                        )
+                    Box(Modifier.fillMaxWidth()) {
                         val pagerState = rememberPagerState(pageCount = { recommendPlaylists.value.size })
 
-                        MochiHorizontalScrollBox(Modifier.fillMaxWidth()) {
                         HorizontalPager(
                             state = pagerState,
                             flingBehavior = rememberMochiPagerFlingBehavior(
@@ -496,6 +503,7 @@ fun Discovery(
                             RecommendPlaylistCard(
                                 playlist,
                                 modifier = Modifier.width(railLayout.itemSize),
+                                targetSizePx = coverSizePx,
                                 sharedTransitionScope = sharedTransitionScope,
                                 animatedVisibilityScope = animatedVisibilityScope
                             ) {
@@ -514,13 +522,12 @@ fun Discovery(
                                 )
                             }
                         }
-                        }
                     }
                 }
             }
         }
 
-                            HomeSectionId.NewSongs -> item("NewSongsSection") {
+                            HomeSectionId.NewSongs -> item("NewSongsSection", contentType = "home_songs") {
             DiscoverySectionSlot(
                 hasData = newSongs.value.isNotEmpty(),
                 status = newSongsStatus.value,
@@ -544,7 +551,7 @@ fun Discovery(
             }
         }
 
-                            HomeSectionId.NewAlbums -> item("NewAlbumsSection") {
+                            HomeSectionId.NewAlbums -> item("NewAlbumsSection", contentType = "home_squares") {
             DiscoverySectionSlot(
                 hasData = newAlbums.value.isNotEmpty(),
                 status = newAlbumsStatus.value,
@@ -562,15 +569,9 @@ fun Discovery(
                         onClick = { navController.toUI(UI.NewAlbumsDetail) }
                     )
 
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val railLayout = calculateAdaptiveImageLayout(
-                            containerWidth = maxWidth,
-                            startPadding = 20.dp,
-                            endPadding = 20.dp
-                        )
+                    Box(Modifier.fillMaxWidth()) {
                         val pagerState = rememberPagerState(pageCount = { newAlbums.value.size })
 
-                        MochiHorizontalScrollBox(Modifier.fillMaxWidth()) {
                         HorizontalPager(
                             state = pagerState,
                             flingBehavior = rememberMochiPagerFlingBehavior(
@@ -589,6 +590,7 @@ fun Discovery(
                             NewAlbumCard(
                                 album,
                                 modifier = Modifier.width(railLayout.itemSize),
+                                targetSizePx = coverSizePx,
                                 sharedTransitionScope = sharedTransitionScope,
                                 animatedVisibilityScope = animatedVisibilityScope
                             ) {
@@ -598,13 +600,12 @@ fun Discovery(
                                 }
                             }
                         }
-                        }
                     }
                 }
             }
         }
 
-                            HomeSectionId.Rank -> item("RankSection") {
+                            HomeSectionId.Rank -> item("RankSection", contentType = "home_squares") {
             DiscoverySectionSlot(
                 hasData = rankList.value.isNotEmpty(),
                 status = status.value,
@@ -622,15 +623,9 @@ fun Discovery(
                         onClick = { navController.toUI(UI.RankListDetail) }
                     )
 
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val railLayout = calculateAdaptiveImageLayout(
-                            containerWidth = maxWidth,
-                            startPadding = 20.dp,
-                            endPadding = 20.dp
-                        )
+                    Box(Modifier.fillMaxWidth()) {
                         val pagerState = rememberPagerState(pageCount = { rankList.value.size })
 
-                        MochiHorizontalScrollBox(Modifier.fillMaxWidth()) {
                         HorizontalPager(
                             state = pagerState,
                             flingBehavior = rememberMochiPagerFlingBehavior(
@@ -649,6 +644,7 @@ fun Discovery(
                             RankCardItem(
                                 rank,
                                 modifier = Modifier.width(railLayout.itemSize),
+                                targetSizePx = coverSizePx,
                                 sharedTransitionScope = sharedTransitionScope,
                                 animatedVisibilityScope = animatedVisibilityScope
                             ) {
@@ -656,12 +652,10 @@ fun Discovery(
                                 navController.toUI(UI.RankDetail)
                             }
                         }
-                        }
                     }
                 }
             }
         }
-                            else -> Unit
                         }
                     }
                 }
@@ -672,10 +666,23 @@ fun Discovery(
         // 启动浮现第 0 块：大标题最先上浮。
         revealIndex = 0,
         onBack = null,
+        stableWidthDuringSidebarMorph = true,
         rightBarIcon = {
+            if (showSearchShortcut) {
+                TitleBarIcon(
+                    painter = painterResource(id = R.drawable.ic_uitabbar_search),
+                    iconSize = 20.dp,
+                    contentDescription = stringResource(id = R.string.page_search_title),
+                    onBack = openSearch,
+                    actionKey = "search",
+                    visualKey = "search",
+                )
+            }
             TitleBarIcon(
                 icon = Icons.Filled.MoreVert,
-                onBack = openSettings
+                onBack = openSettings,
+                actionKey = "more",
+                visualKey = Icons.Filled.MoreVert.name,
             )
         },
         topRightIcon = null,
@@ -688,20 +695,26 @@ fun Discovery(
         extraTopPadding = 37.dp,
         listState = listStateBrowse
     ) {
-        item("TopDivider") {
+        item("TopDivider", contentType = "home_divider") {
             // 顶部标题栏下方细分割线（对齐 Apple Music 标题区与内容的细分隔）
             Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 20.dp, end = 16.dp)
-                    .alpha(0.2f)
                     .height(0.5.dp)
-                    .background(Color.Black withNight Color.White)
+                    .background((Color.Black withNight Color.White).copy(alpha = 0.2f))
             )
         }
 
         renderSections()
     }
+}
+
+private fun homeFmStatus(): String = when {
+    PersonalFmObject.loadError.value != null -> "error:" + PersonalFmObject.loadError.value
+    PersonalFmObject.songs.value.isNotEmpty() -> "ok"
+    PersonalFmObject.loading.value -> "loading"
+    else -> "empty"
 }
 
 /**
@@ -749,17 +762,20 @@ private fun DiscoverySectionSlot(
     //
     // 固定写 0f 会让"从别的 Tab 切回主页"时内容凭空淡入一次（组合是新建的，
     // 但用户看到的是已有内容）。取初值即"已有数据就直接 1f"，回访不补跑动画。
-    val contentAlpha = remember { Animatable(if (hasData) 1f else 0f) }
+    // 滚回已有数据的板块时，不创建永远停在 1f 的动画对象和协程。
+    val contentAlpha = remember { if (hasData) null else Animatable(0f) }
     // 只在动画期间挂 alpha layer：true/false 各变一次（仅两次重组），
     // 静止态不保留任何额外的绘制节点。
     var contentAnimating by remember { mutableStateOf(false) }
-    LaunchedEffect(hasData) {
-        if (hasData && contentAlpha.value < 1f) {
-            contentAnimating = true
-            try {
-                contentAlpha.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
-            } finally {
-                contentAnimating = false
+    if (hasData && contentAlpha != null) {
+        LaunchedEffect(contentAlpha) {
+            if (contentAlpha.value < 1f) {
+                contentAnimating = true
+                try {
+                    contentAlpha.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+                } finally {
+                    contentAnimating = false
+                }
             }
         }
     }
@@ -768,7 +784,7 @@ private fun DiscoverySectionSlot(
         if (revealIndex != null) yos.music.player.ui.launch.launchRevealModifier(revealIndex)
         else Modifier
     )) {
-        val contentModifier = if (contentAnimating) {
+        val contentModifier = if (contentAnimating && contentAlpha != null) {
             Modifier.graphicsLayer {
                 compositingStrategy = CompositingStrategy.ModulateAlpha
                 alpha = contentAlpha.value
@@ -793,21 +809,18 @@ private fun DiscoverySectionSlot(
                 )
             }
         }
-        // 存活与淡出交给 AnimatedVisibility 一处管理。
-        //
-        // 曾手写「skeletonAlive 布尔 + 延迟 280ms 卸载 + 独立 alpha 动画」两个状态：
-        // 两者会互相竞争——pending 快速 true→false→true 时，上一个卸载定时器与新一次挂载
-        // 交叠，骨架会闪断重挂，扫光看着像"扫到一半突然没了又重新开始"。
-        // AnimatedVisibility 内部只有一套进出场状态机，不存在这种竞争；
-        // 且它退出完成后整棵骨架离开组合，真实内容外面不留常驻容器。
-        AnimatedVisibility(
-            visible = pending,
-            enter = fadeIn(tween(120)),
-            // 延迟 80ms：内容先亮起来，骨架再退。同步跑会让中段"骨架半透明 + 内容半透明"，
-            // 页面底色从两层底下透出一截，观感发灰。
-            exit = fadeOut(tween(280, delayMillis = 80, easing = FastOutSlowInEasing))
-        ) {
-            HomeSkeletonSection(shimmer = shimmer, content = skeleton)
+        // 无骨架时不构建整套 Transition。退场和中途反向仍由同一个动画状态处理。
+        val skeletonState = remember { MutableTransitionState(pending) }
+        skeletonState.targetState = pending
+        if (pending || !skeletonState.isIdle) {
+            AnimatedVisibility(
+                visibleState = skeletonState,
+                enter = fadeIn(tween(120)),
+                // 延迟 80ms，内容先亮起来，骨架再退。
+                exit = fadeOut(tween(280, delayMillis = 80, easing = FastOutSlowInEasing))
+            ) {
+                HomeSkeletonSection(shimmer = shimmer, content = skeleton)
+            }
         }
     }
 }
@@ -870,9 +883,6 @@ private fun DiscoveryPagedSongColumns(
     songs: List<KugouNewSong>,
     onSongClick: (Int) -> Unit
 ) {
-    val displaySongs = remember(songs) {
-        songs.map { KugouRepository.toDisplayMediaItem(it) }
-    }
     val songsPerColumn = 4
     val columnCount = (songs.size + songsPerColumn - 1) / songsPerColumn
     val pagerState = rememberPagerState(pageCount = { columnCount })
@@ -880,14 +890,13 @@ private fun DiscoveryPagedSongColumns(
     val startInset = 20.dp
     val endInset = 39.dp
 
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    AdaptiveWidthContainer(Modifier.fillMaxWidth()) { containerWidth ->
         val layout = calculateDiscoverySongColumnsLayout(
-            containerWidth = maxWidth,
+            containerWidth = containerWidth,
             startInset = startInset,
             endInset = endInset
         )
 
-        MochiHorizontalScrollBox(Modifier.fillMaxWidth()) {
         HorizontalPager(
             state = pagerState,
             flingBehavior = rememberMochiPagerFlingBehavior(
@@ -901,7 +910,7 @@ private fun DiscoveryPagedSongColumns(
             // foundation 1.7.0-beta07 默认 CenterVertically → 末页不足 4 首会垂直居中；
             // 显式 Top 使所有页面统一顶部对齐。
             verticalAlignment = Alignment.Top,
-            key = { "${displaySongs[it * songsPerColumn].mediaId ?: "page"}-$it" },
+            key = { "${KugouRepository.onlineMediaId(songs[it * songsPerColumn].hash)}-$it" },
             beyondViewportPageCount = 0,
             modifier = Modifier
                 .fillMaxWidth()
@@ -913,8 +922,10 @@ private fun DiscoveryPagedSongColumns(
                 repeat(songsPerColumn) { row ->
                     val globalIndex = page * songsPerColumn + row
                     if (globalIndex >= songs.size) return@repeat
+                    val song = songs[globalIndex]
+                    val music = remember(song) { KugouRepository.toDisplayMediaItem(song) }
                     MusicList(
-                        displaySongs[globalIndex],
+                        music,
                         startPadding = startInset,
                         endPadding = 0.dp,
                         enableSwipeRight = false
@@ -926,7 +937,6 @@ private fun DiscoveryPagedSongColumns(
                     }
                 }
             }
-        }
         }
     }
 }
@@ -941,12 +951,14 @@ private fun DiscoveryPagedSongColumns(
 internal fun RankCardItem(
     rank: KugouRank,
     modifier: Modifier = Modifier.width(150.dp),
+    targetSizePx: Int = 0,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
     LaunchedEffect(rank.rankId, rank.coverUrl) {
+        kotlinx.coroutines.delay(150)
         preloadRankBackdropColor(context, rank.rankId, rank.coverUrl)
     }
     val callerKey = "rank/${rank.rankId}"
@@ -957,7 +969,10 @@ internal fun RankCardItem(
     val callerLauncher = LocalNavigationCallerLauncher.current
     Column(
         modifier
-            .clickable {
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
                 if (callerLauncher != null) {
                     callerLauncher.openFromCaller(caller, callerKey) { onClick() }
                 } else {
@@ -978,7 +993,9 @@ internal fun RankCardItem(
                 shadowAlpha = 0f,
                 cornerRadius = 7.dp,
                 imageQuality = ImageQuality.HIGH,
-                matchDisplaySize = true
+                matchDisplaySize = true,
+                targetSizePx = targetSizePx,
+                clipCorners = false
             )
         }
         Spacer(Modifier.height(5.dp))
@@ -987,7 +1004,7 @@ internal fun RankCardItem(
             fontSize = 14.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.alpha(0.9f)
+            color = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.9f)
         )
         if (rank.songCount > 0) {
             Text(
@@ -1031,10 +1048,8 @@ internal fun DiscoverySectionHeader(title: String, onClick: (() -> Unit)? = null
             Icon(
                 painter = painterResource(id = R.drawable.ic_chevron_right),
                 contentDescription = null,
-                modifier = Modifier
-                    .size(24.dp)
-                    .alpha(0.35f),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                modifier = Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
             )
         }
         Spacer(Modifier.height(10.dp))
@@ -1050,12 +1065,14 @@ internal fun DiscoverySectionHeader(title: String, onClick: (() -> Unit)? = null
 internal fun NewAlbumCard(
     album: KugouNewAlbum,
     modifier: Modifier = Modifier.width(150.dp),
+    targetSizePx: Int = 0,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
     LaunchedEffect(album.albumId, album.coverUrl) {
+        kotlinx.coroutines.delay(150)
         preloadAlbumBackdropColor(context, album.albumId, album.coverUrl)
     }
     val sharedKey = "album/online/${album.albumId}"
@@ -1065,7 +1082,10 @@ internal fun NewAlbumCard(
     )
     val callerLauncher = LocalNavigationCallerLauncher.current
     Column(
-        modifier.clickable {
+        modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+        ) {
             SharedCoverStyle.lastSourceCorner = 7.dp
             OnlineAlbumObject.setSharedCoverKey(album.albumId, sharedKey)
             if (callerLauncher != null) {
@@ -1088,7 +1108,9 @@ internal fun NewAlbumCard(
                 shadowAlpha = 0f,
                 cornerRadius = 7.dp,
                 imageQuality = ImageQuality.HIGH,
-                matchDisplaySize = true
+                matchDisplaySize = true,
+                targetSizePx = targetSizePx,
+                clipCorners = false
             )
         }
         Spacer(Modifier.height(5.dp))
@@ -1097,7 +1119,7 @@ internal fun NewAlbumCard(
             fontSize = 14.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.alpha(0.9f)
+            color = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.9f)
         )
         Text(
             text = album.singerName,
@@ -1120,13 +1142,16 @@ internal fun NewAlbumCard(
 internal fun RecommendPlaylistCard(
     playlist: KugouRecommendPlaylist,
     modifier: Modifier = Modifier.width(150.dp),
+    targetSizePx: Int = 0,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onClick: () -> Unit
 ) {
     val id = playlist.globalCollectionId
     val sourceCount = playlist.songCount
-    val cachedCount = DiscoveryObject.recommendPlaylistSongCounts[id]
+    val cachedCount by remember(id) {
+        derivedStateOf { DiscoveryObject.recommendPlaylistSongCounts[id] }
+    }
     val count = cachedCount ?: sourceCount
 
     LaunchedEffect(id, sourceCount) {
@@ -1153,6 +1178,7 @@ internal fun RecommendPlaylistCard(
 
     val context = LocalContext.current
     LaunchedEffect(id, playlist.artworkUrl) {
+        kotlinx.coroutines.delay(150)
         preloadPlaylistBackdropColor(
             context = context,
             source = PlaylistSelection.Source.Recommend.name,
@@ -1168,7 +1194,10 @@ internal fun RecommendPlaylistCard(
     val callerLauncher = LocalNavigationCallerLauncher.current
     Column(
         modifier
-            .clickable {
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
                 if (callerLauncher != null) {
                     callerLauncher.openFromCaller(caller, callerKey) { onClick() }
                 } else {
@@ -1189,7 +1218,9 @@ internal fun RecommendPlaylistCard(
                 shadowAlpha = 0f,
                 cornerRadius = 7.dp,
                 imageQuality = ImageQuality.HIGH,
-                matchDisplaySize = true
+                matchDisplaySize = true,
+                targetSizePx = targetSizePx,
+                clipCorners = false
             )
         }
         Spacer(Modifier.height(5.dp))
@@ -1198,7 +1229,7 @@ internal fun RecommendPlaylistCard(
             fontSize = 14.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.alpha(0.9f)
+            color = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.9f)
         )
         if (count != null) {
             Text(

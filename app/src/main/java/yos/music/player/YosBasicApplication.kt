@@ -20,6 +20,7 @@ import com.google.gson.stream.JsonWriter
 import com.tencent.mmkv.MMKV
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,6 +42,7 @@ import kotlin.system.exitProcess
 class YosBasicApplication : Application(), ImageLoaderFactory {
 
     private var lastUiNightMode: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
+    private val appIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
      * 全局 Coil ImageLoader：默认单例的内存缓存只占堆 25%，
@@ -66,26 +68,29 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
             .diskCache {
                 coil.disk.DiskCache.Builder()
                     .directory(java.io.File(filesDir, "image_cache"))
-                    .maxSizeBytes(yos.music.player.data.objects.AppStorage.imageCapBytes())
+                    .maxSizeBytes(yos.music.player.data.objects.AppStorage.imageDiskCacheMaxBytes())
                     .build()
             }
             .respectCacheHeaders(false)
             .build()
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            yos.music.player.data.libraries.EqualizerSettingsStore.flush()
+        }
+    }
+
     override fun onCreate() {
         // 诊断通道最先起：下面任何一步（MMKV、native server、状态预热）崩了都要留下痕迹，
         // 而 release 下 println/Log 已被 R8 剥光，YosDiagnostics 是唯一会落盘的应用侧证据。
         yos.music.player.code.utils.others.YosDiagnostics.init(this)
+        yos.music.player.code.usb.UsbExclusiveController.init(this)
         Log.d("POC_TEST", "YosBasicApplication.onCreate called")
-        
-        // Force load native library for POC verification
-        try {
-            Log.d("POC_TEST", "Accessing KugouNativeBridge to trigger .so loading...")
-            yos.music.player.native.KugouNativeBridge
-            Log.d("POC_TEST", "KugouNativeBridge object accessed successfully")
-        } catch (e: Exception) {
-            Log.e("POC_TEST", "Failed to access KugouNativeBridge: ${e.message}")
-            e.printStackTrace()
+
+        // Native .so 预热移至 IO 线程，避免冷启动主线程同步 dlopen 阻塞首帧。
+        appIoScope.launch {
+            runCatching { yos.music.player.native.KugouNativeBridge }
         }
 
         Thread.setDefaultUncaughtExceptionHandler { _, e ->
@@ -98,6 +103,8 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
 
         // 初始化 MMKV
         MMKV.initialize(this)
+        // Load before any UI edit or renderer can publish a newer configuration.
+        yos.music.player.data.libraries.EqualizerSettingsStore.preload()
         // MMKV 就绪后才能安全读设置（YosDataSaver 构造即取 MMKV 实例），把诊断开关取进内存
         yos.music.player.code.utils.others.YosDiagnostics.syncEnabledFromSettings()
 
@@ -148,12 +155,25 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
             // 把 DataSaver 状态创建到非全局快照里，主线程（设置页）再读即崩。
             yos.music.player.data.libraries.SettingsLibrary.AudioCacheCapMb
             yos.music.player.data.libraries.SettingsLibrary.ImageCacheCapMb
+            yos.music.player.data.libraries.SettingsLibrary.AutoPlayOnColdStart
             yos.music.player.data.libraries.SettingsLibrary.AutoPlayOnBluetoothConnect
+            yos.music.player.data.libraries.SettingsLibrary.ShowLocalLibrary
+            yos.music.player.data.libraries.SettingsLibrary.LibraryDisplayModeKey
+            yos.music.player.data.libraries.SettingsLibrary.DefaultLibraryTabKey
+            // 底栏与启动默认页：主线程先建好状态，避免冷启动首帧组合才读磁盘
+            yos.music.player.data.libraries.BottomBarLayoutStore.tabs.value
+            yos.music.player.data.libraries.BottomBarLayoutStore.launchTabKey.value
             // 主页板块布局：MMKV+Gson 落盘，主线程先建好状态，避免首帧组合才读磁盘
             yos.music.player.data.libraries.HomeLayoutStore.sections.value
             // 资料库板块布局：MMKV+Gson 落盘，主线程先建好状态，避免首帧组合才读磁盘
             yos.music.player.data.libraries.LibraryLayoutStore.sections.value
+            yos.music.player.data.libraries.LibraryLayoutStore.heroCards.value
+            yos.music.player.data.libraries.LocalLibraryLayoutStore.sections.value
+            yos.music.player.data.libraries.LocalLibraryLayoutStore.heroCards.value
+            yos.music.player.data.libraries.LocalLibraryLayoutStore.syncWithOnline.value
         }
+        // 桌面图标：按设置校正各图标启动入口的启用状态
+        yos.music.player.code.utils.others.LauncherIconManager.sync(this)
         // 主页发现流启动即预加载：不等主页组合就并行拉五个板块，骨架屏因此只闪很短一下。
         // **不加延迟**——加了就晚于主页首次组合里的 ensureFresh，预加载失去意义
         // （单飞去重后，谁先发谁生效）。请求本身在 IO 线程（KugouRepository 内部
@@ -161,7 +181,7 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         //
         // 刻意不做磁盘快照：每次启动都从空态开始，让骨架如实反映"这次真的在联网"。
         // 拿上次的内容顶上来会让用户误以为数据是新的，还得手动刷新才知道有没有更新。
-        CoroutineScope(Dispatchers.IO).launch {
+        appIoScope.launch {
             if (!yos.music.player.native.KugouApiService.hasPersistedDeviceIdentity()) {
                 runCatching { yos.music.player.native.KugouApiService.getInstance().registerDevice() }
             }
@@ -173,18 +193,23 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         // 而其余五个板块都在这里预热。FM 的请求是串行游标链（每批 ~5 首），
         // 等到 setContent 之后再起步，主页浮现到该板块时必然还在挂骨架。
         // 与 DiscoveryObject 并列启动，把这段串行 IO 挪到首帧之前。
-        CoroutineScope(Dispatchers.IO).launch {
+        appIoScope.launch {
             runCatching { yos.music.player.data.objects.PersonalFmObject.ensureLoaded() }
         }
 
         // 资料库在线数据启动预热：歌单、关注歌手、收藏专辑、收藏歌单在首帧前就加载持久化快照并按 TTL 同步，
-        // 避免切到资料库（或本地 ↔ 在线切换）时才现拉导致卡顿或空白。
-        CoroutineScope(Dispatchers.IO).launch {
-            if (yos.music.player.native.KugouApiService.isLoggedIn()) {
-                runCatching { yos.music.player.data.objects.UserPlaylistsObject.ensureLoaded() }
-                runCatching { yos.music.player.data.objects.FollowedArtistsObject.ensureLoaded() }
-                runCatching { yos.music.player.data.objects.CollectedAlbumsObject.ensureLoaded() }
-                runCatching { yos.music.player.data.objects.CollectedPlaylistsObject.ensureLoaded() }
+        // 避免切到资料库（或本地 ↔ 在线切换）时才现拉导致卡顿或空白；仅本地资料库模式下跳过。
+        val preloadOnlineLibrary = runCatching {
+            yos.music.player.data.libraries.SettingsLibrary.libraryDisplayMode.showsOnline
+        }.getOrDefault(true)
+        if (preloadOnlineLibrary) {
+            appIoScope.launch {
+                if (yos.music.player.native.KugouApiService.isLoggedIn()) {
+                    runCatching { yos.music.player.data.objects.UserPlaylistsObject.ensureLoaded() }
+                    runCatching { yos.music.player.data.objects.FollowedArtistsObject.ensureLoaded() }
+                    runCatching { yos.music.player.data.objects.CollectedAlbumsObject.ensureLoaded() }
+                    runCatching { yos.music.player.data.objects.CollectedPlaylistsObject.ensureLoaded() }
+                }
             }
         }
 
@@ -196,8 +221,13 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
             )
         }
 
-        // 图片磁盘缓存旧位置在 cacheDir/image_cache，搬到 filesDir 后一次性清理回收空间。
-        runCatching { java.io.File(cacheDir, "image_cache").deleteRecursively() }
+        // 图片磁盘缓存旧位置在 cacheDir/image_cache，搬到 filesDir 后移至 IO 线程一次性清理。
+        appIoScope.launch {
+            runCatching {
+                val legacyCache = java.io.File(cacheDir, "image_cache")
+                if (legacyCache.exists()) legacyCache.deleteRecursively()
+            }
+        }
 
         // 音质切换要读偏好与网络形态：主进程侧提前注入应用级 Context（服务侧也会注入一次）
         yos.music.player.code.MediaController.appContext = applicationContext
@@ -207,17 +237,10 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         yos.music.player.data.repositories.QualityTrace.strict =
             (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
-        // 冷启动设备注册（对齐 md3Music _autoConnect → registerDevice，kugou_api_client.dart:284）：
-        // 保证 dfid 在首次播放前就落地并持久化。失败静默——真正解析时 /song/url 还有
-        // 20028"重注册设备 + 重试一次"的自愈兜底。
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching { yos.music.player.native.KugouApiService.getInstance().registerDevice() }
-        }
-
         // 酷狗 VIP 自动签到（对齐 md3Music autoReceiveVipIfNeeded）：
         // 登录态 + 开关开启 + 本地今天未签才会发请求（本地已签则完全不拉起 Rust server）。
         // 延迟 5s 错开冷启动渲染高峰；请求体在 KugouVipRepository，20028 不做二次验证（与参考实现一致）。
-        CoroutineScope(Dispatchers.IO).launch {
+        appIoScope.launch {
             runCatching { delay(5000) }
             runCatching { yos.music.player.data.repositories.KugouVipRepository.autoSignInIfNeeded() }
         }
@@ -228,7 +251,7 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
         //
         // 注意：这条刷新的返回值**不能**用来提示"登录失效"。本移植版的 /login/token 缺 t1
         // cookie，对任何账号都回 20018；曾据此弹过"凭据已失效"，真机上正常账号被连续误报两天。
-        CoroutineScope(Dispatchers.IO).launch {
+        appIoScope.launch {
             runCatching { delay(3000) }
             runCatching { yos.music.player.native.KugouApiService.refreshLoginIfMissingVip() }
         }
@@ -313,6 +336,7 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
             {
                 mediaControl = controllerFuture.get()
                 mediaControl?.let { controller ->
+                    MediaViewModelObject.playbackState.intValue = controller.playbackState
                     MediaViewModelObject.shuffleModeEnabled.value = controller.shuffleModeEnabled
                     MediaViewModelObject.repeatMode.intValue = controller.repeatMode
                 }
@@ -377,6 +401,7 @@ class YosBasicApplication : Application(), ImageLoaderFactory {
                     } finally {
                         yos.music.player.code.PlaybackRestoreGate.markReady()
                         yos.music.player.car.CarWithHooks.onPlaybackRestored(this@YosBasicApplication)
+                        SonifyWidgetUpdater.requestSync(this@YosBasicApplication)
                     }
                 }
             },

@@ -2,9 +2,7 @@ package yos.music.player.ui.pages.discovery
 
 import android.os.Build
 import android.provider.Settings
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import android.os.SystemClock
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,13 +20,15 @@ import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +50,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -60,14 +62,14 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.kyant.backdrop.BackdropEffectScope
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
+import com.kyant.capsule.ContinuousRoundedRectangle
+import io.github.neoruaa.glasmio.glass.render.BackdropEffectScope
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.effects.blur
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -82,15 +84,14 @@ import yos.music.player.data.objects.PersonalFmObject
 import yos.music.player.data.objects.KugouAccountState
 import yos.music.player.data.repositories.KugouNewSong
 import yos.music.player.data.repositories.KugouRepository
+import yos.music.player.ui.navigation.LocalHouseActive
 import yos.music.player.ui.navigation.LocalPageGradient
-import yos.music.player.ui.navigation.TrackBackdropGradient
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.placeholderMusicArtworkRes
 import yos.music.player.ui.widgets.basic.LocalTitlePageColor
 import yos.music.player.ui.widgets.basic.coverCacheKey
 import yos.music.player.ui.widgets.basic.ImageQuality
-import yos.music.player.ui.widgets.liquid.glassBlurScale
-import yos.music.player.ui.widgets.mochi.MochiHorizontalScrollBox
+import yos.music.player.ui.widgets.liquid.frostedBlurScale
 import yos.music.player.ui.widgets.mochi.mochiHorizontalOverscroll
 import yos.music.player.ui.widgets.mochi.rememberMochiPagerFlingBehavior
 
@@ -113,7 +114,8 @@ import yos.music.player.ui.widgets.mochi.rememberMochiPagerFlingBehavior
 @Composable
 internal fun PersonalFmHomeSection(
     onOpenDetail: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isVisible: () -> Boolean = { true }
 ) {
     val songs = PersonalFmObject.songs.value
     val loading = PersonalFmObject.loading.value
@@ -144,7 +146,7 @@ internal fun PersonalFmHomeSection(
             return@Column
         }
 
-        PersonalFmStage(songs = songs)
+        PersonalFmStage(songs = songs, isVisible = isVisible)
     }
 }
 
@@ -156,14 +158,8 @@ internal fun fmEmptyText(loggedIn: Boolean, error: String?, empty: String, hint:
         else -> empty
     }
 
-/** 旋转帧率上限：30fps 足够，其余帧不写 state、不触发合成。 */
-private const val ROTATION_FRAME_MS = 1000f / 30f
-
-/** 每毫秒转多少度（约 18 秒一圈，接近 33⅓ RPM 的观感）。 */
-private const val ROTATION_DEG_PER_MS = 0.02f
-
 @Composable
-private fun PersonalFmStage(songs: List<KugouNewSong>) {
+private fun PersonalFmStage(songs: List<KugouNewSong>, isVisible: () -> Boolean) {
     val isDark = isFlamingoInDarkMode()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -184,7 +180,7 @@ private fun PersonalFmStage(songs: List<KugouNewSong>) {
     // 媒体 ID 与画廊页同构（MusicGalleryPage.kt:450）
     val playingIndex = remember(songs, playingId, isFmQueue) {
         if (!isFmQueue || playingId == null) -1
-        else songs.indexOfFirst { "kugou-online-${it.hash.lowercase()}" == playingId }
+        else songs.indexOfFirst { KugouRepository.onlineMediaId(it.hash) == playingId }
     }
 
     val initialPage = remember { PersonalFmObject.homeFocusIndex.coerceIn(0, (songCount - 1).coerceAtLeast(0)) }
@@ -222,7 +218,7 @@ private fun PersonalFmStage(songs: List<KugouNewSong>) {
 
     /** 第 [page] 台对应的 mediaId（与画廊页同一套 ID 编码）。 */
     fun mediaIdAt(page: Int): String? =
-        currentSongs.getOrNull(page)?.let { KugouRepository.toQueueMediaItem(it).mediaId }
+        currentSongs.getOrNull(page)?.let { KugouRepository.onlineMediaId(it.hash) }
 
     /**
      * 手势闸门：区分「用户拖」和「程序滑」。
@@ -314,26 +310,24 @@ private fun PersonalFmStage(songs: List<KugouNewSong>) {
     //  · **只由真实手势触发**（userBrowsing 闸门），外部跟随、进页锚定都不算翻页意图；
     //  · 若该曲已在播（含暂停）→ 什么都不做，不打断、不从头重播。
     LaunchedEffect(pagerState) {
+        // 拖动中只观察滚动开关，停稳才读取页码和歌曲身份。null 也必须流过，
+        // 这样拖走又回到同一页时仍能收到一次新的落位事件。
         snapshotFlow {
-            Triple(
-                pagerState.isScrollInProgress,
-                pagerState.currentPage,
-                pagerState.currentPageOffsetFraction
+            if (pagerState.isScrollInProgress || pagerState.currentPageOffsetFraction != 0f) null
+            else pagerState.currentPage
+        }.collect { page ->
+            if (page == null || !userBrowsing) return@collect
+            val wasUserBrowsing = userBrowsing
+            userBrowsing = false
+            val should = fmShouldFocusOnSettle(
+                userBrowsing = wasUserBrowsing,
+                scrolling = false,
+                offsetFraction = 0f,
+                targetMediaId = mediaIdAt(page),
+                playingMediaId = MediaController.musicPlaying.value?.mediaId
             )
+            if (should) focusSongAt(page)
         }
-            .distinctUntilChanged()
-            .collect { (scrolling, page, offset) ->
-                val should = fmShouldFocusOnSettle(
-                    userBrowsing = userBrowsing,
-                    scrolling = scrolling,
-                    offsetFraction = offset,
-                    targetMediaId = mediaIdAt(page),
-                    playingMediaId = MediaController.musicPlaying.value?.mediaId
-                )
-                if (!should) return@collect
-                userBrowsing = false
-                focusSongAt(page)
-            }
     }
 
     // 聚焦位写回单例（滚出 LazyColumn 再回来还能续上）
@@ -359,78 +353,42 @@ private fun PersonalFmStage(songs: List<KugouNewSong>) {
         ) > 0f
     }
 
-    /**
-     * 旋转相位，**按台各存一份**。
-     *
-     * ★这里曾经是"全板块共用一个累积角度、只让正在播放那页读它"，
-     * 结果一换台新页就从 0 直接跳到累积值（可能是 137°）再继续转 ——
-     * 画面上就是"先跳一下、再开始转"。
-     *
-     * 现在每台自己计相位，谁被切过去就从**自己的** 0° 平滑起步；
-     * 暂停/恢复也不会在别的台上凭空出现一个角度。
-     *
-     * 键是歌曲 hash（不是 page 下标）：补货/重载会让下标漂移，
-     * 但同一首歌的相位应当连续。
-     */
-    val rotationPhases = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
-
-    /** 当前正在播放那台的 key（没在播 FM 时为 null → 谁都不转）。 */
+    // 相位按歌曲持有；离屏时只累计时间，重新可见才发布角度。
+    val rotationPhases = remember { mutableMapOf<String, FmRotationPhase>() }
+    fun phaseOf(key: String) = rotationPhases.getOrPut(key) { FmRotationPhase() }
     val spinningKey = if (playingIndex >= 0) songs.getOrNull(playingIndex)?.hash?.lowercase() else null
-
-    /**
-     * 起停缓冲系数（0..1），**时长与音频淡入淡出一致**（200ms）。
-     *
-     * 用 `animateFloatAsState` 而不是自己算 elapsed：
-     * 它天然处理"缓冲期被打断"（比如淡出到一半又点了播放），
-     * 自己计时会在这种反转场景里跳变。
-     *
-     * `label` 里的"音频淡入淡出"是给人看的：改音频时长时这里要一起改。
-     */
-    val spinRamp by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = tween(durationMillis = FM_SPIN_FADE_MS, easing = LinearEasing),
-        label = "fmSpinRamp"
-    )
-    // 时钟协程是长跑的，闭包里必须读"最新值"而不是组合期捕获的那一份
-    val currentSpinRamp by rememberUpdatedState(spinRamp)
-    val currentSpinningKey by rememberUpdatedState(spinningKey)
+    val currentPhase = rememberUpdatedState(spinningKey?.let { phaseOf(it) })
+    val currentPlaying = rememberUpdatedState(isPlaying && systemAnimated)
+    val currentVisible = rememberUpdatedState(isVisible)
     val occludedProvider = yos.music.player.ui.widgets.basic.LocalOccludedByFullscreenPlayer.current
+    val houseActive = LocalHouseActive.current
+    val lifecycleState = LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val animationVisible = remember(currentVisible, houseActive, lifecycleState, occludedProvider) {
+        derivedStateOf {
+            currentVisible.value() && houseActive.value &&
+                lifecycleState.value.isAtLeast(Lifecycle.State.STARTED) && !occludedProvider()
+        }
+    }
+    val rotationClock = remember { FmRotationClock(currentPlaying.value, SystemClock.uptimeMillis()) }
+    SideEffect {
+        val now = SystemClock.uptimeMillis()
+        rotationClock.update(currentPhase.value, currentPlaying.value, now)
+        if (animationVisible.value) rotationClock.publish(now)
+    }
 
-    /**
-     * 旋转时钟。
-     *
-     * ★起停都有 200ms 缓冲，**时长与音频淡入淡出一致**（`FadeExo.fadeAnimationDuration`）。
-     * 做法是让**角速度**自己走斜坡，而不是让角度插值：
-     * 角度插值在"停止"时会倒着转回去，视觉上像倒带；
-     * 速度斜坡则是"转速慢慢降下来停住"，和音量淡出是同一种感觉。
-     *
-     * 仅在未播放被停稳（key != null && ramp > 0f）且未被全屏播放页遮挡时推进帧，
-     * 对齐 ~30fps，避免后台 120Hz 空唤醒主线程 Choreographer。
-     */
-    LaunchedEffect(systemAnimated, occludedProvider) {
+    // 200ms 线性速度斜坡与原来的 tween 一致；不可见时不请求帧，也不写绘制状态。
+    LaunchedEffect(systemAnimated, rotationClock, animationVisible) {
         if (!systemAnimated) return@LaunchedEffect
-        snapshotFlow { currentSpinningKey != null && currentSpinRamp > 0f && !occludedProvider() }
-            .collectLatest { shouldRun ->
-                if (!shouldRun) return@collectLatest
-                var last = 0L
-                while (true) {
-                    delay(28L)
-                    withFrameNanos { now ->
-                        val deltaMs = if (last != 0L) ((now - last) / 1_000_000f).coerceIn(0f, 100f) else 0f
-                        last = now
-                        val key = currentSpinningKey
-                        val ramp = currentSpinRamp
-                        if (key != null && ramp > 0f && deltaMs > 0f) {
-                            // ★不做 % 360、且按台各自推进（见 fmAdvancePhase 的注释）
-                            rotationPhases[key] = fmAdvancePhase(
-                                prevDegrees = rotationPhases[key],
-                                deltaMs = deltaMs * ramp,          // ← 缓冲乘在**时间**上
-                                degreesPerMs = ROTATION_DEG_PER_MS
-                            )
-                        }
-                    }
-                }
+        snapshotFlow {
+            if (animationVisible.value) currentPhase.value to currentPlaying.value else null
+        }.collectLatest { motion ->
+            if (motion?.first == null) return@collectLatest
+            rotationClock.publish(SystemClock.uptimeMillis())
+            while (rotationClock.isMoving(SystemClock.uptimeMillis())) {
+                delay(28L)
+                withFrameNanos { rotationClock.publish(SystemClock.uptimeMillis()) }
             }
+        }
     }
 
     // ---------- 取色 ----------
@@ -500,23 +458,24 @@ private fun PersonalFmStage(songs: List<KugouNewSong>) {
     // （按本板块在窗口内的纵向坐标对齐整屏渐变），关闭或无渐变时回退到页面底色。
     // 全程在绘制期读取，不把渐变放进 remember 键，避免开关/切歌时重建 LayerBackdrop。
     val pageGradient = LocalPageGradient.current
-    val pageColor = LocalTitlePageColor.current ?: (if (isDark) Color.Black else Color.White)
+    val pageColor = LocalTitlePageColor.current ?: MaterialTheme.colorScheme.background
     val pageColorState = rememberUpdatedState(pageColor)
+    val isDarkState = rememberUpdatedState(isDark)
+    val focusedSongState = rememberUpdatedState(focusedSong)
+    val smearBrushState = rememberUpdatedState(smearBrush)
+    val coverLoadVersion = remember { mutableIntStateOf(0) }
+    val gradientYVersion = remember { mutableFloatStateOf(Float.NaN) }
     val rootView = LocalView.current
-    val backdropRef = remember { arrayOfNulls<LayerBackdrop>(1) }
-    val recordedGradientRef = remember { arrayOfNulls<TrackBackdropGradient>(1) }
-    val recordedYRef = remember { floatArrayOf(Float.NaN) }
+    val stageCoordinatesRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
     val stageOnDraw = remember<ContentDrawScope.() -> Unit>(pageGradient) {
         {
             val active = pageGradient?.current()
-            recordedGradientRef[0] = active
             if (active != null) {
-                val coords = backdropRef[0]?.layerCoordinates
+                val coords = stageCoordinatesRef[0]
                 val rootH = rootView.height.toFloat()
                 if (coords != null && coords.isAttached && rootH > 0f) {
                     val yInWindow = coords.positionInWindow().y
-                    recordedYRef[0] = yInWindow
                     val brush = Brush.verticalGradient(
                         colorStops = Array(active.stops.size) { active.positions[it] to active.stops[it] },
                         startY = -yInWindow,
@@ -524,64 +483,69 @@ private fun PersonalFmStage(songs: List<KugouNewSong>) {
                     )
                     drawRect(brush)
                 } else {
-                    recordedYRef[0] = Float.NaN
                     drawRect(active.average)
                 }
             } else {
-                recordedYRef[0] = Float.NaN
                 drawRect(pageColorState.value)
             }
             drawContent()
         }
     }
     val stageBackdrop = rememberLayerBackdrop(onDraw = stageOnDraw)
-    backdropRef[0] = stageBackdrop
-    val glassScale = glassBlurScale
-    val glassEffects = remember<BackdropEffectScope.() -> Unit>(glassScale) {
+    val staticCaptureActive = remember<() -> Boolean>(pagerState) {
         {
-            vibrancy()
-            blur(FmGlassBaseBlur.toPx() * glassScale)
-            if (Build.VERSION.SDK_INT >= 33) lens(6.dp.toPx(), 16.dp.toPx())
+            val scrolling = pagerState.isScrollInProgress
+            if (scrolling) {
+                // 订阅 pager 连续偏移，确保横滑每一帧实时重录采样层。
+                pagerState.currentPageOffsetFraction
+            }
+            scrolling
         }
     }
+    val captureInputs = remember { FmBackdropCaptureInputs() }
+    val staticCaptureKey = remember(pagerState, pageGradient) {
+        FmCaptureVersion {
+            val activeGrad = pageGradient?.current()
+            val gradBucket = if (activeGrad != null) (gradientYVersion.floatValue / 96f).toInt() else 0
+            val phase = currentPhase.value
+            captureInputs.update(
+                page = pagerState.currentPage,
+                songCount = currentSongs.size,
+                songKey = focusedSongState.value?.hash,
+                smear = smearBrushState.value,
+                dark = isDarkState.value,
+                pageColor = pageColorState.value,
+                gradient = activeGrad,
+                gradientBucket = gradBucket,
+                coverVersion = coverLoadVersion.intValue,
+                hasPhase = phase != null,
+                phaseDegrees = phase?.publishedDegrees?.floatValue ?: 0f
+            )
+        }
+    }
+    val frostedScale = frostedBlurScale.coerceIn(0f, 2f)
     /**
-     * 磨砂效果链：只有模糊。
-     *
-     * 关闭「液态玻璃效果」时**不能丢掉模糊**（用户口径）：磨砂照样要能看出背后是封面，
-     * 只是没有折射、没有 vibrancy 提饱和、没有边缘光。
-     * 半径用固定值、不乘 `glassBlurScale`——那个倍率属于玻璃控件；
-     * 底栏的磨砂分支同样是裸 `blur(12dp)`。
+     * 磨砂效果链：关闭「液态玻璃效果」时退化为 Glasmio 模糊 + 磨砂表面色，不丢失背景透出。
      */
-    val frostedEffects = remember<BackdropEffectScope.() -> Unit> {
-        { blur(FmFrostedBlur.toPx()) }
+    val frostedEffects = remember<BackdropEffectScope.() -> Unit>(frostedScale) {
+        {
+            val radiusPx = FmFrostedBlur.toPx() * frostedScale
+            if (radiusPx > 0.01f) blur(radiusPx)
+        }
     }
 
-    // ---------- 表面色 ----------
-    // 玻璃态：极薄白纱，靠采样本身出效果。
-    // 磨砂态：更实的表面色（磨砂本来就不透明一些），但仍然能透出 40% 左右。
-    val glassSurfaceColor = if (isDark) Color(0xFF1C1C1E).copy(alpha = 0.26f)
-    else Color.White.copy(alpha = 0.22f)
+    // ---------- 磨砂表面色 ----------
     val frostedSurfaceColor = if (isDark) Color(0xFF1C1C1E).copy(alpha = 0.58f)
     else Color.White.copy(alpha = 0.56f)
 
-    val glassSurfaceBrush = remember(glassSurfaceColor) {
-        // 上沿略亮、下沿略暗：玻璃的厚度感，两档差很小，绝不能盖过采样
-        Brush.verticalGradient(
-            0f to glassSurfaceColor.copy(alpha = glassSurfaceColor.alpha * 1.25f),
-            1f to glassSurfaceColor
-        )
-    }
     val frostedSurfaceBrush = remember(frostedSurfaceColor) {
         Brush.verticalGradient(
             0f to frostedSurfaceColor.copy(alpha = frostedSurfaceColor.alpha * 1.08f),
             1f to frostedSurfaceColor
         )
     }
-    val glassShape = remember { RoundedCornerShape(FmGlassCorner) }
+    val glassShape = remember { ContinuousRoundedRectangle(FmGlassCorner) }
 
-    val glassSurface = remember<DrawScope.() -> Unit>(glassSurfaceBrush) {
-        { drawRect(glassSurfaceBrush) }
-    }
     val frostedSurface = remember<DrawScope.() -> Unit>(frostedSurfaceBrush) {
         { drawRect(frostedSurfaceBrush) }
     }
@@ -648,35 +612,26 @@ private fun PersonalFmStage(songs: List<KugouNewSong>) {
         val pageSizePx = with(density) { FmPageSize.toPx() }
         val fadeStartXPx = with(density) { (FmRailStart + FmGlassWidth).toPx() }
         val fadeEndXPx = with(density) { FmRailStart.toPx() }
-        var imageLoadTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-        val fmRecordKey = remember(focusedSong?.hash, smearBrush, imageLoadTick, pageColor) {
-            listOf(focusedSong?.hash, smearBrush, imageLoadTick, pageColor)
-        }
-        val fmMustRecord = remember(pagerState, spinningKey, pageGradient) {
-            {
-                val active = pageGradient?.current()
-                val yNow = if (active != null) {
-                    val coords = stageBackdrop.layerCoordinates
-                    if (coords != null && coords.isAttached) coords.positionInWindow().y else Float.NaN
-                } else Float.NaN
-                spinningKey != null ||
-                    pagerState.isScrollInProgress ||
-                    active != recordedGradientRef[0] ||
-                    (active != null && yNow != recordedYRef[0] && !(yNow.isNaN() && recordedYRef[0].isNaN()))
-            }
-        }
 
         PersonalFmGlassStage(
             backdrop = stageBackdrop,
             glassOn = glassOn,
             shape = glassShape,
-            glassEffects = glassEffects,
             frostedEffects = frostedEffects,
-            glassSurface = glassSurface,
             frostedSurface = frostedSurface,
             modifier = Modifier.fillMaxSize(),
-            recordKey = fmRecordKey,
-            mustRecord = fmMustRecord,
+            backdropModifier = Modifier.onGloballyPositioned { coords ->
+                stageCoordinatesRef[0] = coords
+                if (pageGradient?.current() != null && coords.isAttached) {
+                    val y = coords.positionInWindow().y
+                    if (kotlin.math.abs(y - gradientYVersion.floatValue) >= 96f) {
+                        gradientYVersion.floatValue = y
+                    }
+                }
+            },
+            staticBackdropOnDraw = stageOnDraw,
+            staticCaptureActive = staticCaptureActive,
+            staticCaptureKey = staticCaptureKey,
             // ★尺寸与内缩一律不在这里给：PersonalFmGlassStage 内部按
             //   FmGlassWidth / FmGlassHeight 唯一定义。这里再传 height 或
             //   padding(vertical) 就会扣两遍（历史 bug：玻璃短 16dp 且上偏 8dp）。
@@ -713,7 +668,6 @@ private fun PersonalFmStage(songs: List<KugouNewSong>) {
                             }
                         }
                 )
-                MochiHorizontalScrollBox(Modifier.fillMaxSize()) {
                 HorizontalPager(
                     state = pagerState,
                     flingBehavior = rememberMochiPagerFlingBehavior(
@@ -736,11 +690,12 @@ private fun PersonalFmStage(songs: List<KugouNewSong>) {
                     //   切歌时上一台如果被强制回 0，画面上同样是一次跳变
                     //   （它往往正好还在玻璃左边可见）。
                     val pageKey = song.hash.lowercase()
+                    val phase = phaseOf(pageKey)
                     CircleCover(
                         song = song,
                         rotation = {
                             fmPhaseToDraw(
-                                phaseDegrees = rotationPhases[pageKey],
+                                phaseDegrees = phase.publishedDegrees.floatValue,
                                 isSpinning = pageKey == spinningKey
                             )
                         },
@@ -760,10 +715,9 @@ private fun PersonalFmStage(songs: List<KugouNewSong>) {
                             )
                         },
                         clickable = fmIsCoverClickable(page, pagerState.currentPage),
-                        onClick = { onCoverClick(page) },
-                        onImageReady = { imageLoadTick++ }
+                        onCoverLoaded = { coverLoadVersion.intValue++ },
+                        onClick = { onCoverClick(page) }
                     )
-                }
                 }
             }
         ) {
@@ -794,8 +748,8 @@ private fun CircleCover(
     rotation: () -> Float,
     fadeAlpha: () -> Float,
     clickable: Boolean,
-    onClick: () -> Unit,
-    onImageReady: () -> Unit
+    onCoverLoaded: () -> Unit = {},
+    onClick: () -> Unit
 ) {
     val context = LocalContext.current
     val url = song.artworkUrl
@@ -830,8 +784,7 @@ private fun CircleCover(
                 model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                onSuccess = { onImageReady() },
-                onError = { onImageReady() },
+                onSuccess = { onCoverLoaded() },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {

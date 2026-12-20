@@ -64,6 +64,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import yos.music.player.R
+import yos.music.player.code.LyriconConnectionStatus
+import yos.music.player.code.LyriconProviderState
 import yos.music.player.code.MediaController
 import yos.music.player.code.hdr.LyricHdr
 import yos.music.player.code.hdr.hdrSolidBrush
@@ -76,6 +78,7 @@ import yos.music.player.ui.UI
 import yos.music.player.ui.navigation.popBackStackSafely
 import yos.music.player.ui.toUI
 import yos.music.player.ui.pages.settings.Divider
+import yos.music.player.ui.pages.settings.DefaultItem
 import yos.music.player.ui.pages.settings.GroupSpacer
 import yos.music.player.ui.pages.settings.GroupSpacerMedium
 import yos.music.player.ui.pages.settings.LabelItem
@@ -134,8 +137,8 @@ internal fun snapToMagneticAnchor(
 /**
  * 计算与 [YosSlider]（[LiquidSlider] / [MochiSlider]）拇指中心完全同源的 X 坐标（px）。
  * - `MochiSlider`：拇指宽 38dp，中心行程为 `[19dp, width - 19dp]`。
- * - `LiquidSlider`：拇指宽 40dp，`translationX = (-20dp + width * f).coerceIn(-10dp, width - 30dp)`，
- *   对应中心坐标 `(width * f).coerceIn(10dp, width - 10dp)`。
+ * - `LiquidSlider`（底层 `GlasmioSlider`）：拇指宽 37dp，`translationX = (width - 37dp) * f`，
+ *   对应中心行程为 `[18.5dp, width - 18.5dp]`。
  */
 internal fun sliderAnchorCenterX(
     widthPx: Float,
@@ -145,14 +148,9 @@ internal fun sliderAnchorCenterX(
 ): Float {
     if (widthPx <= 0f) return 0f
     val f = fraction.coerceIn(0f, 1f)
-    return if (isLiquidGlass) {
-        val edgeInset = (10f * density).coerceAtMost(widthPx / 2f)
-        (widthPx * f).coerceIn(edgeInset, (widthPx - edgeInset).coerceAtLeast(edgeInset))
-    } else {
-        val halfThumb = 19f * density
-        val travel = (widthPx - halfThumb * 2f).coerceAtLeast(1f)
-        halfThumb + travel * f
-    }
+    val halfThumb = (if (isLiquidGlass) 18.5f else 19f) * density
+    val travel = (widthPx - halfThumb * 2f).coerceAtLeast(1f)
+    return halfThumb + travel * f
 }
 
 @Composable
@@ -253,7 +251,6 @@ private fun LyricSettingContent(
     val customFontName = SettingsLibrary.LyricCustomFontName
     val lineBalance = SettingsLibrary.LyricLineBalance
     val duetAlignment = SettingsLibrary.LyricDuetAlignment
-    val showPhonetic = SettingsLibrary.LyricShowPhonetic
     var showResetFontSizeDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(independentLandscape) {
@@ -272,7 +269,6 @@ private fun LyricSettingContent(
         customFontPath,
         lineBalance,
         duetAlignment,
-        showPhonetic,
     ) {
         if (!hasInitializedWarmup) {
             hasInitializedWarmup = true
@@ -512,6 +508,18 @@ private fun LyricSettingContent(
                 Divider()
                 LyricHdrStrengthItem()
             }
+
+            Divider()
+
+            SwitchItem(
+                title = stringResource(id = R.string.settings_performance_lyric_idle_60hz),
+                desc = stringResource(id = R.string.settings_performance_lyric_idle_60hz_desc),
+                onClick = {
+                    SettingsLibrary.LyricIdle60Hz =
+                        !SettingsLibrary.LyricIdle60Hz
+                },
+                checkedLambda = { SettingsLibrary.LyricIdle60Hz }
+            )
         }
 
         GroupSpacer()
@@ -531,6 +539,54 @@ private fun LyricSettingContent(
                     }
                 },
                 checkedLambda = { SettingsLibrary.NotificationLyricEnabled }
+            )
+
+            Divider()
+
+            SwitchItem(
+                title = stringResource(id = R.string.settings_lyricon_provider_switch),
+                desc = stringResource(id = R.string.settings_lyricon_provider_help_desc),
+                onClick = {
+                    SettingsLibrary.LyriconEnabled = !SettingsLibrary.LyriconEnabled
+                },
+                checkedLambda = { SettingsLibrary.LyriconEnabled }
+            )
+
+            Divider()
+
+            DefaultItem(
+                title = stringResource(id = R.string.settings_lyricon_provider_status),
+                onClick = null,
+                desc = stringResource(
+                    id = when (LyriconProviderState.connectionStatus.value) {
+                        LyriconConnectionStatus.DISABLED -> R.string.settings_lyricon_provider_status_disabled
+                        LyriconConnectionStatus.CONNECTING -> R.string.settings_lyricon_provider_status_connecting
+                        LyriconConnectionStatus.CONNECTED -> R.string.settings_lyricon_provider_status_connected
+                        LyriconConnectionStatus.DISCONNECTED -> R.string.settings_lyricon_provider_status_disconnected
+                        LyriconConnectionStatus.TIMEOUT -> R.string.settings_lyricon_provider_status_timeout
+                    }
+                )
+            )
+
+            Divider()
+
+            SwitchItem(
+                title = stringResource(id = R.string.settings_lyricon_provider_translation),
+                onClick = {
+                    SettingsLibrary.LyriconDisplayTranslation =
+                        !SettingsLibrary.LyriconDisplayTranslation
+                },
+                checkedLambda = { SettingsLibrary.LyriconDisplayTranslation }
+            )
+
+            Divider()
+
+            SwitchItem(
+                title = stringResource(id = R.string.settings_lyricon_provider_roma),
+                onClick = {
+                    SettingsLibrary.LyriconDisplayRoma = !SettingsLibrary.LyriconDisplayRoma
+                },
+                checkedLambda = { SettingsLibrary.LyriconDisplayRoma }
             )
         }
 

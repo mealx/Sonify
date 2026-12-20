@@ -17,6 +17,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -116,7 +117,7 @@ class KugouResolvingDataSource(
         val decision = QualityIntentResolver.resolve(hash, appContext)
         // 流量下本机已有更高档字节时改播它：省流量的初衷是"复用在家缓存的高音质"，
         // 而不是"看到流量就重下 128K"。只对被动偏好生效，用户为本曲显式选的档不覆盖。
-        val upgrade = cachedUpgradeFor(hash, decision)
+        val upgrade = cachedUpgradeFor(appContext, hash, decision)
         // 零网络快路径：整首缓存已在本地，连 /song/url 都不请求。失败（被 LRU 淘汰、
         // 缓存文件损坏等）静默回退到下面的联网解析，用户侧不该感知到这次尝试。
         // 近期失败过的 key 直接跳过：索引说"整首在本地"但字节读不出来时，反复重试只会
@@ -131,7 +132,7 @@ class KugouResolvingDataSource(
         return openResolved(dataSpec, hash, decision, upgrade?.tier ?: decision.tier, openedAt)
     }
 
-    /** 联网解析 + 真实 open（含代理失败回退直连）。 */
+    /** 联网解析 + 真实 open（含代理失败回退直连、过期缓存 URL 自动淘汰重解析）。 */
     private fun openResolved(
         dataSpec: DataSpec,
         hash: String,
@@ -139,9 +140,31 @@ class KugouResolvingDataSource(
         requestedTier: String,
         openedAt: Long
     ): Long {
+        val resolved = resolveUrlOrThrow(hash, requestedTier, decision)
+        try {
+            return openResolvedUrl(dataSpec, hash, resolved.url, requestedTier, openedAt)
+        } catch (e: IOException) {
+            if (!resolved.fromCache || Thread.currentThread().isInterrupted) throw e
+            // 跨重启预热或切网后，30 分钟 TTL 内的缓存签名 URL 可能已被 CDN 拒掉（403/410/断连）：
+            // 淘汰该失效缓存项并仅重解析一次，避免把可播曲目误判为“网络异常”直接跳歌。
+            YosDiagnostics.log("STALE_URL_EVICT", "hash" to hash, "why" to e.toString())
+            KugouRepository.evictCachedUrl(hash, resolved.url)
+            runCatching { active.close() }
+            resetChannel()
+            val fresh = resolveUrlOrThrow(hash, requestedTier, decision)
+            if (fresh.url == resolved.url) throw e
+            return openResolvedUrl(dataSpec, hash, fresh.url, requestedTier, openedAt)
+        }
+    }
+
+    private fun resolveUrlOrThrow(
+        hash: String,
+        requestedTier: String,
+        decision: QualityIntentResolver.Decision
+    ): KugouRepository.ResolvedPlayUrlResult {
         val resolveStartedAt = SystemClock.elapsedRealtime()
-        val realUrl = try {
-            KugouRepository.resolvePlayUrlBlocking(hash, requestedTier, decision.source, purpose())
+        val resolved = try {
+            KugouRepository.resolvePlayUrlDetailedBlocking(hash, requestedTier, decision.source, purpose())
         } catch (e: IOException) {
             YosDiagnostics.resolve(hash, SystemClock.elapsedRealtime() - resolveStartedAt, false, e.toString())
             // 确定性失败（鉴权失效/版权付费拦截）不等退避重试：见 asFatalIfDeterministic
@@ -160,7 +183,17 @@ class KugouResolvingDataSource(
         }
         YosDiagnostics.resolve(hash, SystemClock.elapsedRealtime() - resolveStartedAt, true, null)
         notifyQualityDowngradeIfNeeded(hash, decision)
-        println("惰性解析 hash=$hash quality=$requestedTier source=${decision.source} → $realUrl")
+        println("惰性解析 hash=$hash quality=$requestedTier source=${decision.source} cached=${resolved.fromCache} → ${resolved.url}")
+        return resolved
+    }
+
+    private fun openResolvedUrl(
+        dataSpec: DataSpec,
+        hash: String,
+        realUrl: String,
+        requestedTier: String,
+        openedAt: Long
+    ): Long {
         // 缓存 key 与 CDN URL 解耦：签名 URL 30 分钟就轮换，拿 URL 当 key 缓存永不命中。
         // 用 "hash:实际档位"（可能低于请求档的降级结果）标识一份字节流，
         // seek 出缓冲的重开、重播、crossfade 预取才能落到同一份磁盘缓存上。
@@ -301,42 +334,6 @@ class KugouResolvingDataSource(
     }
 
     private fun viaLabel(): String = if (activeIsCacheOnly) "cache" else if (activeIsDirect) "direct" else "proxy"
-
-    /**
-     * 流量下是否该改用本机已缓存的高音源。
-     *
-     * 三个前置条件，任一不满足就不介入（返回 null，调用方完全走原路径）：
-     * 1. 网络是**计费**形态（Wi-Fi 下本来就在按偏好档拉流，不需要介入）；
-     * 2. 意图来自**被动偏好**——用户为本曲显式选的档（[IntentSource.PER_SONG]）是强意图，
-     *    拿"省流量"去覆盖它会让手选变成摆设；
-     * 3. 择优算法认为高档位确实更省（见 [CachedQualityPreference.choose]）。
-     */
-    private fun cachedUpgradeFor(
-        hash: String,
-        decision: QualityIntentResolver.Decision
-    ): CachedQualityPreference.Choice? {
-        if (decision.source != IntentSource.MOBILE_PREF) return null
-        if (NetworkObserver.kind(appContext) != NetworkKind.METERED) return null
-        return runCatching {
-            // 一次扫描取回四档事实：这是每首歌 open 路径上的成本，不做逐档重复查询
-            val facts = OnlineAudioCache.cacheFactsOf(appContext, hash)
-            val choice = CachedQualityPreference.choose(
-                intentTier = decision.tier,
-                durationMs = CacheSongIndex.durationOf(hash),
-                cachedBytes = { tier -> facts.cachedBytes[tier] ?: 0L },
-                fullyCached = { tier -> tier in facts.fullyCached },
-                estimateTotal = KugouQuality::estimateTotalBytes
-            )
-            if (choice != null) {
-                QualityTrace.log(
-                    "CACHE_UPGRADE", "hash" to hash.lowercase(),
-                    "intent" to decision.tier, "chosen" to choice.tier,
-                    "full" to choice.fullyCached, "remaining" to choice.remainingBytes
-                )
-            }
-            choice
-        }.getOrNull()
-    }
 
     /** 事实档位（服务端实际发放，可能低于请求档）优先；无事实时才落回请求档。 */
     private fun effectiveTierOf(hash: String, requestedTier: String): String =
@@ -660,9 +657,6 @@ object OnlineAudioCache {
     private const val DIR_NAME = "kugou_audio_cache"
     private const val MB = 1024L * 1024
 
-    /** 上限下限防呆：与设置页音频缓存最低档位对齐，避免旧小档位与 UI 显示不一致。 */
-    private const val MIN_CAP_MB = yos.music.player.data.objects.AppStorage.MIN_AUDIO_CACHE_CAP_MB
-
     private val lock = Any()
 
     @Volatile
@@ -677,11 +671,16 @@ object OnlineAudioCache {
         synchronized(lock) {
             if (created) return instance
             instance = try {
+                val evictor = if (yos.music.player.data.objects.AppStorage.isUnlimitedCapMb(capMb)) {
+                    NoOpCacheEvictor()
+                } else {
+                    LeastRecentlyUsedCacheEvictor(capBytes())
+                }
                 SimpleCache(
                     // 落在 filesDir 而非 cacheDir：系统"清除缓存"/存储紧张不会连锅端，
                     // 已播过的歌重启/清缓存后仍可命中字节，不再回 CDN。
                     File(context.filesDir, DIR_NAME),
-                    LeastRecentlyUsedCacheEvictor(capBytes()),
+                    evictor,
                     StandaloneDatabaseProvider(context)
                 )
             } catch (e: Exception) {
@@ -748,19 +747,21 @@ object OnlineAudioCache {
         cacheFactsOf(context, hash).fullyCached
 
     /**
-     * 用户可调的音频缓存上限（MB）。主线程启动时经 [applyCapMb] 注入一次（避免播放线程首次
+     * 用户可调的音频缓存上限（MB，<= 0 表示无限制）。主线程启动时经 [applyCapMb] 注入一次（避免播放线程首次
      * 读 DataSaver 设置把状态建到非全局快照里），故「设置里改了上限」于下次启动生效
-     * （LRU 初始化时会 trim 到新上限）。下限 [MIN_CAP_MB] 防呆。
+     * （LRU 初始化时会 trim 到新上限；无限制时改用 [NoOpCacheEvictor]）。
      */
     @Volatile
     private var capMb: Int = 1024
 
     /** 主线程启动时按设置注入一次。 */
     fun applyCapMb(mb: Int) {
-        capMb = mb.coerceAtLeast(MIN_CAP_MB)
+        capMb = yos.music.player.data.objects.AppStorage.effectiveAudioCapMb(mb)
     }
 
-    fun capBytes(): Long = capMb.toLong() * MB
+    fun capBytes(): Long =
+        if (yos.music.player.data.objects.AppStorage.isUnlimitedCapMb(capMb)) 0L
+        else capMb.toLong() * MB
 
     /** 已用字节数（供设置页「数据与储存」展示）。 */
     fun cacheSpace(context: Context): Long =
@@ -809,6 +810,43 @@ object OnlineAudioCache {
         val cache = get(context) ?: return
         runCatching { cache.keys.toList().forEach { cache.removeResource(it) } }
     }
+}
+
+/**
+ * 流量下是否该改用本机已缓存的高音源。
+ *
+ * 三个前置条件，任一不满足就不介入（返回 null，调用方完全走原路径）：
+ * 1. 网络是**计费**形态（Wi-Fi 下本来就在按偏好档拉流，不需要介入）；
+ * 2. 意图来自**被动偏好**——用户为本曲显式选的档（[IntentSource.PER_SONG]）是强意图，
+ *    拿"省流量"去覆盖它会让手选变成摆设；
+ * 3. 择优算法认为高档位确实更省（见 [CachedQualityPreference.choose]）。
+ */
+internal fun cachedUpgradeFor(
+    appContext: Context,
+    hash: String,
+    decision: QualityIntentResolver.Decision
+): CachedQualityPreference.Choice? {
+    if (decision.source != IntentSource.MOBILE_PREF) return null
+    if (NetworkObserver.kind(appContext) != NetworkKind.METERED) return null
+    return runCatching {
+        // 一次扫描取回四档事实：这是每首歌 open 路径上的成本，不做逐档重复查询
+        val facts = OnlineAudioCache.cacheFactsOf(appContext, hash)
+        val choice = CachedQualityPreference.choose(
+            intentTier = decision.tier,
+            durationMs = CacheSongIndex.durationOf(hash),
+            cachedBytes = { tier -> facts.cachedBytes[tier] ?: 0L },
+            fullyCached = { tier -> tier in facts.fullyCached },
+            estimateTotal = KugouQuality::estimateTotalBytes
+        )
+        if (choice != null) {
+            QualityTrace.log(
+                "CACHE_UPGRADE", "hash" to hash.lowercase(),
+                "intent" to decision.tier, "chosen" to choice.tier,
+                "full" to choice.fullyCached, "remaining" to choice.remainingBytes
+            )
+        }
+        choice
+    }.getOrNull()
 }
 
 /** 供 ExoPlayer.Builder 使用的媒体源工厂：默认媒体源 + 惰性解析数据源。 */

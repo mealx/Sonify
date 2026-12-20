@@ -112,8 +112,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.Player
 import androidx.navigation.NavController
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
+import io.github.neoruaa.glasmio.glass.render.backdrops.conditionalLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import yos.music.player.R
@@ -150,7 +152,7 @@ import yos.music.player.ui.widgets.LYRIC_TOP_FADE_INSET_DP
 import yos.music.player.ui.widgets.YosLyricScrollState
 import yos.music.player.ui.widgets.YosLyricViewLib
 import yos.music.player.ui.widgets.basic.LocalTitleOverlayHost
-import yos.music.player.ui.widgets.basic.LocalTitlePageBackdrop
+import yos.music.player.ui.widgets.basic.LocalTitlePageGlasmioBackdrop
 import yos.music.player.ui.widgets.basic.TitleOverlayHost
 import yos.music.player.ui.widgets.basic.TitleOverlayHostSlot
 import yos.music.player.ui.widgets.basic.kugouHash
@@ -347,7 +349,7 @@ fun ProgressiveBlurDemoPage(navController: NavController) {
     val songTitle = currentSong?.title?.takeIf { it.isNotBlank() } ?: defaultTitle
 
     CompositionLocalProvider(
-        LocalTitlePageBackdrop provides demoBackdrop,
+        LocalTitlePageGlasmioBackdrop provides demoBackdrop,
         LocalTitleOverlayHost provides demoOverlayHost,
         LocalTrackArtworkTransition provides demoTrackTransition,
     ) {
@@ -477,10 +479,12 @@ fun ProgressiveBlurDemoPage(navController: NavController) {
                     modifier = Modifier
                         .fillMaxSize()
                         .onGloballyPositioned { rootCoords = it }
-                        .layerBackdrop(
-                            demoBackdrop,
-                            enabled = { demoOverlayHost.slots.isNotEmpty() },
-                        ),
+                        .conditionalLayerBackdrop(
+                            backdrop = demoBackdrop,
+                            captureEnabled = demoOverlayHost.slots.isNotEmpty(),
+                            reuseContent = true,
+                        )
+                        .trackBackdropPosition(demoBackdrop),
                 ) {
                     // Layer 0: Production YosFloatingLight (Drift or PearMesh) only when bgMode != OFF
                     if (bgMode != DemoBackgroundMode.OFF) {
@@ -629,7 +633,9 @@ fun ProgressiveBlurDemoPage(navController: NavController) {
                 }
 
                 // Floating liquid glass overlay menus from ActionButtonsRow / Quality Pill / PlayingList Sort
-                TitleOverlayHostSlot(demoOverlayHost)
+                GlasmioBackdropProvider(demoBackdrop) {
+                    TitleOverlayHostSlot(demoOverlayHost)
+                }
 
                 // Top floating Demo Chrome (compact pill)
                 AnimatedVisibility(
@@ -1176,10 +1182,12 @@ private fun DemoTabletLandscapeContent(
 ) {
     val coverOriginX = ProgressiveBlurMath.centeredOriginX(resolvedSplits.splitX, tabletSplitProgress)
     val coverCenterX = maxWidth * (coverOriginX + resolvedSplits.splitX * 0.5f)
-    val controlsWidth = (maxWidth * resolvedSplits.splitX).coerceIn(360.dp, 470.dp)
-    val maxMediaStart = (maxWidth - controlsWidth - 12.dp).coerceAtLeast(12.dp)
-    val mediaStartPadding = (coverCenterX - controlsWidth * 0.5f).coerceIn(12.dp, maxMediaStart)
-    val rightPaneFraction = (1f - resolvedSplits.splitX).coerceIn(0.48f, 0.56f)
+    val maxLeftPaneWidth = (maxWidth * 0.45f).coerceAtLeast(240.dp)
+    val controlsWidth = (maxWidth * resolvedSplits.splitX)
+        .coerceIn(minOf(360.dp, maxLeftPaneWidth), minOf(470.dp, maxLeftPaneWidth))
+    val maxMediaStart = (maxWidth - controlsWidth).coerceAtLeast(0.dp)
+    val mediaStartPadding = (coverCenterX - controlsWidth * 0.5f).coerceIn(0.dp, maxMediaStart)
+    val rightPaneFraction = (1f - resolvedSplits.splitX).coerceIn(0.48f, 0.585f)
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Handle pill
@@ -2175,13 +2183,24 @@ private fun TuningPanelCard(
                 0.65f..1.25f
             }
             val coverSizeText = when (config.orientationMode) {
-                ProgressiveOrientationMode.TOP_LEFT_2D -> String.format(
-                    Locale.US,
-                    "%.2f (宽%d%%×高%d%% · 1:1)",
-                    config.coverSize,
-                    (resolvedSplits.splitX * 100).roundToInt(),
-                    (resolvedSplits.splitY * 100).roundToInt(),
-                )
+                ProgressiveOrientationMode.TOP_LEFT_2D -> if (resolvedSplits.originY > 0.001f) {
+                    String.format(
+                        Locale.US,
+                        "%.2f (宽%d%%×高%d%% · 上填%d%% · 1:1)",
+                        config.coverSize,
+                        (resolvedSplits.splitX * 100).roundToInt(),
+                        (resolvedSplits.splitY * 100).roundToInt(),
+                        (resolvedSplits.originY * 100).roundToInt(),
+                    )
+                } else {
+                    String.format(
+                        Locale.US,
+                        "%.2f (宽%d%%×高%d%% · 1:1)",
+                        config.coverSize,
+                        (resolvedSplits.splitX * 100).roundToInt(),
+                        (resolvedSplits.splitY * 100).roundToInt(),
+                    )
+                }
                 ProgressiveOrientationMode.HORIZONTAL -> String.format(
                     Locale.US,
                     "%.2f (宽%d%% · 1:1)",

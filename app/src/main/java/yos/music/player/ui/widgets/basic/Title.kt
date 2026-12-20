@@ -1,5 +1,6 @@
 package yos.music.player.ui.widgets.basic
 
+import android.annotation.SuppressLint
 import yos.music.player.observeBottomChromePageScroll
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import yos.music.player.ui.widgets.basic.statusBarsPadding
@@ -59,6 +61,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.currentCompositeKeyHash
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -70,18 +73,26 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
@@ -91,14 +102,20 @@ import com.cormor.overscroll.core.overScrollVertical
 import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
 import yos.music.player.ui.widgets.basic.rawStatusBarsTopPx
 import yos.music.player.ui.widgets.basic.navigationBarsHeight
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.drawPlainBackdrop
-import com.kyant.backdrop.effects.blur
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
+import io.github.neoruaa.glasmio.glass.GlasmioToolbarActionGroup
+import io.github.neoruaa.glasmio.glass.GlasmioToolbarActionStyle
+import io.github.neoruaa.glasmio.glass.render.Backdrop as GlasmioBackdrop
+import io.github.neoruaa.glasmio.glass.render.BackdropEffectScope as GlasmioBackdropEffectScope
+import io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop as GlasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.conditionalLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCombinedBackdrop as rememberGlasmioCombinedBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberGlasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.drawBackdrop as glasmioDrawBackdrop
+import io.github.neoruaa.glasmio.glass.render.drawPlainBackdrop as glasmioDrawPlainBackdrop
+import io.github.neoruaa.glasmio.glass.render.effects.blur as glasmioBlur
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -116,7 +133,6 @@ import yos.music.player.ui.widgets.liquid.frostedBlurScale
 import yos.music.player.ui.widgets.liquid.frostedTopBarBorderColor
 import yos.music.player.ui.widgets.liquid.frostedTopBarIconTint
 import yos.music.player.ui.widgets.liquid.frostedTopBarSurfaceColor
-import yos.music.player.ui.widgets.mochi.LocalParentVerticalScrollState
 
 /*@OptIn(ExperimentalCupertinoApi::class)
 @Composable
@@ -231,6 +247,9 @@ fun Title(
     indexBarLabels: List<String> = emptyList(),
     onIndexSelect: ((Int) -> Unit)? = null,
     userScrollEnabled: Boolean = true,
+    // 仅横向轨道/含实时玻璃卡片的页面（如主页 Discovery）显式传 true 保持定宽裁切；
+    // 资料库、搜索与网格页默认 false，使卡片与搜索框随侧栏形变逐帧丝滑缩放（配合硬件圆角快路径保持 120Hz）。
+    stableWidthDuringSidebarMorph: Boolean = false,
     content: LazyListScope.() -> Unit
 ) =
     BaseTitle(
@@ -254,6 +273,7 @@ fun Title(
         indexBarLabels = indexBarLabels,
         onIndexSelect = onIndexSelect,
         userScrollEnabled = userScrollEnabled,
+        stableWidthDuringSidebarMorph = stableWidthDuringSidebarMorph,
         content = content
     )
 
@@ -266,7 +286,7 @@ fun TitleWithLazyVerticalGrid(
     onRightIcon: (() -> Unit)? = null,
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
     leftBarIcon: @Composable (RowScope.() -> Unit)? = null,
-    minItemSize: Dp = DiscoveryMinImageSize,
+    minItemSize: Dp = DiscoveryGridMinItemSize,
     extraTopPadding: Dp = 0.dp,
     topRightIcon: ImageVector? = null,
     onTopRightIcon: (() -> Unit)? = null,
@@ -277,6 +297,7 @@ fun TitleWithLazyVerticalGrid(
     refreshing: Boolean = false,
     indexBarLabels: List<String> = emptyList(),
     onIndexSelect: ((Int) -> Unit)? = null,
+    stableWidthDuringSidebarMorph: Boolean = false,
     content: LazyGridScope.() -> Unit
 ) =
     BaseTitle(
@@ -297,6 +318,7 @@ fun TitleWithLazyVerticalGrid(
         refreshing = refreshing,
         indexBarLabels = indexBarLabels,
         onIndexSelect = onIndexSelect,
+        stableWidthDuringSidebarMorph = stableWidthDuringSidebarMorph,
         content = content
     )
 
@@ -309,7 +331,7 @@ private fun BaseTitle(
     onRightIcon: (() -> Unit)? = null,
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
     leftBarIcon: @Composable (RowScope.() -> Unit)? = null,
-    minItemSize: Dp = DiscoveryMinImageSize,
+    minItemSize: Dp = DiscoveryGridMinItemSize,
     grid: Boolean,
     bottomPadding: Dp = 134.dp,
     extraTopPadding: Dp = 0.dp,
@@ -326,6 +348,7 @@ private fun BaseTitle(
     indexBarLabels: List<String> = emptyList(),
     onIndexSelect: ((Int) -> Unit)? = null,
     userScrollEnabled: Boolean = true,
+    stableWidthDuringSidebarMorph: Boolean = false,
     content: Any
 ) {
     if (grid) {
@@ -346,6 +369,7 @@ private fun BaseTitle(
             refreshing = refreshing,
             indexBarLabels = indexBarLabels,
             onIndexSelect = onIndexSelect,
+            stableWidthDuringSidebarMorph = stableWidthDuringSidebarMorph,
             content = content as LazyGridScope.() -> Unit
         )
     } else {
@@ -369,6 +393,7 @@ private fun BaseTitle(
             indexBarLabels = indexBarLabels,
             onIndexSelect = onIndexSelect,
             userScrollEnabled = userScrollEnabled,
+            stableWidthDuringSidebarMorph = stableWidthDuringSidebarMorph,
             content = content as LazyListScope.() -> Unit
         )
     }
@@ -383,19 +408,6 @@ private fun BaseTitle(
 val LocalTitlePageColor = compositionLocalOf<Color?> { null }
 
 /**
- * 顶栏液态玻璃圆钮（返回键 / 「更多」）的表面 tint：**封面提取色**，由页面下发。
- *
- * 与底栏胶囊完全同一套范式（见 `LiquidBottomTabs.containerTintProvider`）：表面色是
- * 固定白 / `#1C1C1E` 半透明，tint 画在表面色之上、描边高光之下，浓度与 HSV 整形
- * 都交给 [yos.music.player.ui.navigation.accentTintOf]（明度/饱和度被钳在安全区间，
- * 所以无论封面是纯黑还是纯白，白色表面色都透得出来，固定的黑/白图标色不会糊）。
- *
- * 未提供时（无提取色的页面，如设置页、本地音乐）不叠 tint，等价于纯固定表面色，
- * 与底栏在无染色页上的表现一致。
- */
-val LocalTitleBarAccentTint = compositionLocalOf<Color?> { null }
-
-/**
  * 顶栏模糊的 tint 色：页面底色，或（封面取色渐变激活时）渐变的平均色。
  *
  * 必须走平均色而不是顶端色：顶栏下方覆盖的是渐变的顶部若干百分比，而模糊采样会
@@ -404,7 +416,7 @@ val LocalTitleBarAccentTint = compositionLocalOf<Color?> { null }
  */
 @Composable
 private fun titleBarPageColor(): Color {
-    val fallback = LocalTitlePageColor.current ?: (Color.White withNight Color.Black)
+    val fallback = LocalTitlePageColor.current ?: MaterialTheme.colorScheme.background
     val gradient = LocalPageGradient.current ?: return fallback
     return gradient.averageColor(fallback)
 }
@@ -427,24 +439,21 @@ private fun titleBarPageColor(): Color {
  * 采样被反复重置。渐变画在与底色同一层里，[blit] 的前提（种子 == 真实像素）
  * 依然成立，故不受影响。
  */
+/**
+ * Glasmio 原生页面采样层：种子层画 3× 尺寸的页面底色或封面纵向渐变（绘制期读取），
+ * 再叠加节点内容；供 `BaseTitleGrid` / `BaseTitleList` 及后续已迁移页面直接使用。
+ */
 @Composable
-fun rememberTitleBackdrop(
+fun rememberGlasmioTitleBackdrop(
     pageColorOverride: Color? = null,
-    blit: Boolean = false,
-    gradient: PageGradient? = null
-): LayerBackdrop {
+    gradient: PageGradient? = null,
+): GlasmioLayerBackdrop {
     val pageColor = pageColorOverride
         ?: LocalTitlePageColor.current
-        ?: (Color.White withNight Color.Black)
+        ?: MaterialTheme.colorScheme.background
     val pageColorState = rememberUpdatedState(pageColor)
     val onDraw: ContentDrawScope.() -> Unit = remember(gradient) {
         {
-            // 渐变优先：绘制期取当前值，交叉淡化推进只失效重绘，不重建 backdrop。
-            // pageColor 同理经 State 在绘制期读取，底色渐变动画期间不重建 LayerBackdrop。
-            //
-            // 种子层是 3× 尺寸、录制后被裁到节点范围，可见的只有画布中间三分之一，
-            // 所以必须用 tripleCanvasBrush（把整条渐变映射到 1/3–2/3），否则页面
-            // 只能看到渐变的中段。上下各三分之一用首尾色平铺，不露空白。
             val active = gradient?.current()
             if (active != null) {
                 drawRect(
@@ -462,11 +471,10 @@ fun rememberTitleBackdrop(
             drawContent()
         }
     }
-    // blit 保持调用方的值：种子层就是屏幕上可见的页面底色，渐变画在同一层里，
-    // 因此「种子 == 真实像素」这条前提在渐变激活时依然成立，blit 依旧安全。
-    return rememberLayerBackdrop(onDraw = onDraw, blitRecordedContent = blit)
+    return rememberGlasmioLayerBackdrop(onDraw = onDraw)
 }
 
+@SuppressLint("RestrictedApi")
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun BaseTitleGrid(
@@ -477,7 +485,7 @@ private fun BaseTitleGrid(
     onRightIcon: (() -> Unit)? = null,
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
     leftBarIcon: @Composable (RowScope.() -> Unit)? = null,
-    minItemSize: Dp = DiscoveryMinImageSize,
+    minItemSize: Dp = DiscoveryGridMinItemSize,
     extraTopPadding: Dp = 0.dp,
     topRightIcon: ImageVector? = null,
     onTopRightIcon: (() -> Unit)? = null,
@@ -486,19 +494,20 @@ private fun BaseTitleGrid(
     refreshing: Boolean = false,
     indexBarLabels: List<String> = emptyList(),
     onIndexSelect: ((Int) -> Unit)? = null,
+    stableWidthDuringSidebarMorph: Boolean = false,
     content: LazyGridScope.() -> Unit
 ) {
     val state = gridState
     val refresh = rememberMochiRefreshState(refreshing, onRefresh)
+    // 平板顶部居中 GlasmioTabBar 激活时，为二级页大标题补足 14dp 顶距（总计 statusBars + 76dp），
+    // 对齐 Glasmio Demo 的 72dp 顶部留白，避免与顶部胶囊和下拉刷新指示器视觉紧贴或重叠。
+    val topTabBarActive = LocalSonifyTopTabBarActive.current
+    val fullPaneWidthPx = LocalSonifyFullPaneWidthPx.current
+    val effectiveExtraTopPadding =
+        if (topTabBarActive && extraTopPadding < 14.dp) 14.dp else extraTopPadding
     // Nexio 式二态折叠：大标题触及栏缘前不透明、没入后小标题才出现、松手吸附到两端
-    val collapse = rememberTitleCollapse(state, extraTopPadding)
-    val showIndexBar = indexBarLabels.isNotEmpty() && onIndexSelect != null
+    val collapse = rememberTitleCollapse(state, effectiveExtraTopPadding)
 
-    // 默认右上角图标：用于一级 Tab 页面（Home / Discovery / Library / Search）。
-    // 当调用方没有自定义 rightBarIcon 但传了 topRightIcon + onTopRightIcon 时，
-    // 自动用 TitleBarIcon（液态玻璃圆钮：42dp 底 + 23dp 图标，页面顶部平底、
-    // 滚动后毛玻璃+投影，材质见 LiquidTopBarButton）渲染。
-    // 该图标渲染在 TitleBar 顶部（与大标题上方），不受大标题 37dp 下移影响。
     val effectiveRightBarIcon: @Composable (RowScope.() -> Unit)? =
         rightBarIcon ?: if (topRightIcon != null && onTopRightIcon != null) {
             {
@@ -509,62 +518,112 @@ private fun BaseTitleGrid(
             }
         } else null
 
-    // blit=true：Base 页底色恒为 LocalTitlePageColor（无 provider 时即主题白/黑，与
-    // shell 的 colorScheme.background 严格相等），种子色与真实背景逐像素一致，
-    // 录制层可直接上屏，省掉整页内容的第二遍绘制。
-    //
-    // 封面取色渐变激活时（LocalPageGradient 非空）种子改画渐变；渐变与底色画在
-    // 同一层里，blit 前提依旧成立（见 rememberTitleBackdrop 文档）。
     val pageGradient = LocalPageGradient.current
-    val titleBackdrop = rememberTitleBackdrop(blit = true, gradient = pageGradient)
+    val pageColor = LocalTitlePageColor.current ?: MaterialTheme.colorScheme.background
+    val pageColorState = rememberUpdatedState(pageColor)
+    // 使用默认 DefaultOnDraw + reuseContent = true：整页仅执行一遍录制并直接复用上屏。
+    val titleBackdrop = rememberGlasmioLayerBackdrop()
+    val registeredCleanBackdrop = rememberRegisteredActiveContentBackdrop(titleBackdrop)
     val overlayHost = remember { TitleOverlayHost() }
-    val titleBackdropEnabled = remember(collapse, overlayHost, effectiveRightBarIcon, titleBackdrop, state) {
-        {
-            // 卡片转场期间底页静止缩放且顶栏已持有采样画面时冻结双遍录制，
-            // 用户在返回期通过共享手势主动拖动底页（state.isScrollInProgress）时立即恢复实时采样。
-            val frozenForCallerTransition =
-                yos.music.player.ui.navigation.cirro.CirroTransitionTracker.isCallerTransitioning &&
-                    titleBackdrop.contentVersion > 0 &&
-                    !state.isScrollInProgress &&
-                    overlayHost.slots.isEmpty()
-            !frozenForCallerTransition && (
+    val hasRecordedBackdrop = remember(titleBackdrop) { BooleanArray(1) }
+    val pageFrozen = yos.music.player.ui.navigation.cirro.LocalCirroPageFrozen.current
+    val captureEnabled by remember(collapse, overlayHost, effectiveRightBarIcon, onBack, leftBarIcon, registeredCleanBackdrop, pageFrozen) {
+        derivedStateOf {
+            val needed = registeredCleanBackdrop ||
                 collapse.showBarBackground.value ||
-                    overlayHost.slots.isNotEmpty() ||
-                    (!SettingsLibrary.BarBlurEffect && effectiveRightBarIcon != null)
-            )
+                overlayHost.slots.isNotEmpty() ||
+                (SettingsLibrary.BarBlurEffect && (onBack != null || effectiveRightBarIcon != null || leftBarIcon != null)) ||
+                (!SettingsLibrary.BarBlurEffect && effectiveRightBarIcon != null)
+            needed &&
+                !(yos.music.player.ui.navigation.cirro.CirroTransitionTracker.isCallerTransitioning && hasRecordedBackdrop[0]) &&
+                !(pageFrozen() && hasRecordedBackdrop[0])
         }
     }
-    val titleBackdropClipRect = remember<androidx.compose.ui.graphics.drawscope.DrawScope.() -> androidx.compose.ui.geometry.Rect?>(
-        overlayHost
-    ) {
-        {
-            if (overlayHost.slots.isNotEmpty()) null
-            else androidx.compose.ui.geometry.Rect(
-                0f,
-                0f,
-                size.width,
-                200.dp.toPx().coerceAtMost(size.height)
-            )
+    val statusBarTopPx = rawStatusBarsTopPx()
+    val density = LocalDensity.current
+    val topBandCaptureHeight = remember(statusBarTopPx, density) {
+        // 顶栏最大采样深度 = 状态栏 + 54dp 顶栏 + 34dp 渐进模糊尾 + 10dp 半径 + 20dp 安全裕量
+        with(density) { statusBarTopPx.toDp() + 118.dp }
+    }
+    val maxCaptureHeight by remember(overlayHost, topBandCaptureHeight, registeredCleanBackdrop) {
+        derivedStateOf {
+            // 注册为纯净页面源时保持 Dp.Unspecified，走 LayerBackdropNode 单层 reuseContent 快路径
+            // 并同时覆盖底部 240dp 区域供底栏/迷你播放器切片采样。
+            if (registeredCleanBackdrop || overlayHost.needsFullBackdrop) Dp.Unspecified else topBandCaptureHeight
         }
     }
 
+    // 录制子树（LazyVerticalGrid）外只提供页面级引用与弹层宿主，严禁把 GlasmioBackdropProvider
+    // 套在录制源自身子树上，避免列表内控件误采 titleBackdrop 触发 RenderNode 自引用循环。
+    val topBandSource = rememberSonifyTitleTopBandSource(backdrop = titleBackdrop)
     CompositionLocalProvider(
-        LocalTitlePageBackdrop provides titleBackdrop,
+        LocalTitlePageGlasmioBackdrop provides titleBackdrop,
         LocalTitleOverlayHost provides overlayHost,
-        LocalParentVerticalScrollState provides state,
     ) {
-        Box(Modifier.fillMaxSize()) {
-            val gridContent: @Composable () -> Unit = {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { topBandSource.rootCoordinates[0] = it }
+        ) {
+            val sidebarMorphing = LocalSonifySidebarMorphing.current
+            val morphWidthModifier = if (stableWidthDuringSidebarMorph && fullPaneWidthPx > 0) {
+                Modifier
+                    .clipToBounds()
+                    .layout { measurable, constraints ->
+                        val measureWidth = if (sidebarMorphing()) {
+                            maxOf(constraints.maxWidth, fullPaneWidthPx)
+                        } else {
+                            constraints.maxWidth
+                        }
+                        val placeable = measurable.measure(
+                            constraints.copy(
+                                minWidth = measureWidth,
+                                maxWidth = measureWidth,
+                            )
+                        )
+                        layout(constraints.maxWidth, placeable.height) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
+            } else {
+                Modifier
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(morphWidthModifier)
+            ) {
                 LazyVerticalGrid(
                     state = state,
                     modifier = Modifier
                         .fillMaxSize()
+                        .graphicsLayer()
                         .titleCollapseTouchTracker(collapse)
-                        .layerBackdrop(
-                            titleBackdrop,
-                            enabled = titleBackdropEnabled,
-                            clipRect = titleBackdropClipRect
+                        .recordTitleTopBand(
+                            source = topBandSource,
+                            backdrop = titleBackdrop,
+                            maxHeight = topBandCaptureHeight,
+                            active = { captureEnabled },
+                            fullPaneWidthPx = fullPaneWidthPx,
                         )
+                        .conditionalLayerBackdrop(
+                            backdrop = titleBackdrop,
+                            captureEnabled = captureEnabled,
+                            maxCaptureHeight = maxCaptureHeight,
+                            reuseContent = true,
+                        )
+                        .trackBackdropPosition(titleBackdrop)
+                        .drawBehind {
+                            val active = pageGradient?.current()
+                            if (active != null) {
+                                drawRect(brush = active.brush)
+                            } else {
+                                drawRect(color = pageColorState.value)
+                            }
+                            if (captureEnabled) {
+                                hasRecordedBackdrop[0] = true
+                            }
+                        }
                         .overScrollVertical(offsetObserver = refresh.offsetObserver)
                         .observeBottomChromePageScroll(state),
                     flingBehavior = rememberOverscrollFlingBehavior { state },
@@ -573,8 +632,8 @@ private fun BaseTitleGrid(
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     contentPadding = PaddingValues(
                         start = 20.dp,
-                        end = 20.dp/*, bottom = 18.dp*/,
-                        top = 54.dp + extraTopPadding
+                        end = 20.dp,
+                        top = 54.dp + effectiveExtraTopPadding
                     )
                 ) {
                     item(key = "title", span = { GridItemSpan(maxLineSpan) }) {
@@ -597,14 +656,13 @@ private fun BaseTitleGrid(
                 }
             }
 
-            gridContent()
             if (onRefresh != null) {
                 // 锚点 = 列表内容上沿（首项顶边）；刷新中下滚时跟着首项上移淡出
                 MochiRefreshIndicator(
                     refresh,
                     Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 54.dp + extraTopPadding),
+                        .padding(top = 54.dp + effectiveExtraTopPadding),
                     scrollAway = {
                         if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset.toFloat()
                         else Float.MAX_VALUE
@@ -612,35 +670,44 @@ private fun BaseTitleGrid(
                 )
             }
 
-            TitleBar(
-                title = title,
-                onBack = onBack,
-                showSmallTitle = collapse.showSmallTitle,
-                backdrop = titleBackdrop,
-                barBackgroundVisible = collapse.showBarBackground,
-                rightBarIcon = effectiveRightBarIcon,
-                leftBarIcon = leftBarIcon
-            )
+            // 覆盖层（顶栏与弹层宿主）位于录制子树之外，安全下发 GlasmioBackdropProvider。
+            // 通过 topBandSource（内置 PositionIndependentSource CanvasBackdrop）向顶栏渐进模糊与圆钮供源，
+            // 转场与侧栏形变期实现真正 0 失效与 0 图层重绘，同时下拉菜单仍通过 titleBackdrop 采样全页。
+            GlasmioBackdropProvider(titleBackdrop) {
+                CompositionLocalProvider(LocalTitleTopBandSource provides topBandSource) {
+                    TitleBar(
+                        title = title,
+                        onBack = onBack,
+                        showSmallTitle = collapse.showSmallTitle,
+                        backdrop = titleBackdrop,
+                        barBackgroundVisible = collapse.showBarBackground,
+                        rightBarIcon = effectiveRightBarIcon,
+                        leftBarIcon = leftBarIcon
+                    )
+                }
 
-            if (showIndexBar) {
-                MochiIndexBar(
-                    labels = indexBarLabels,
-                    onSelect = onIndexSelect!!,
-                    onDragActiveChange = { active -> collapse.touchActive.value = active },
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .padding(top = 54.dp, bottom = 110.dp, end = 2.dp)
-                )
+                val indexSelect = onIndexSelect
+                if (indexBarLabels.isNotEmpty() && indexSelect != null) {
+                    MochiIndexBar(
+                        labels = indexBarLabels,
+                        onSelect = indexSelect,
+                        onDragActiveChange = { active -> collapse.touchActive.value = active },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .padding(top = 54.dp, bottom = 110.dp, end = 2.dp)
+                    )
+                }
+
+                // 页面级弹层宿主：渲染在列表与顶栏之上（设置页下拉玻璃弹层）
+                TitleOverlayHostSlot(overlayHost)
             }
-
-            // 页面级弹层宿主：渲染在列表与顶栏之上（设置页下拉玻璃弹层）
-            TitleOverlayHostSlot(overlayHost)
         }
     }
 }
 
+@SuppressLint("RestrictedApi")
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun BaseTitleList(
@@ -665,19 +732,20 @@ private fun BaseTitleList(
     indexBarLabels: List<String> = emptyList(),
     onIndexSelect: ((Int) -> Unit)? = null,
     userScrollEnabled: Boolean = true,
+    stableWidthDuringSidebarMorph: Boolean = false,
     content: LazyListScope.() -> Unit
 ) {
     val state = listState
     val refresh = rememberMochiRefreshState(refreshing, onRefresh)
+    // 平板顶部居中 GlasmioTabBar 激活时，为二级页大标题补足 14dp 顶距（总计 statusBars + 76dp），
+    // 对齐 Glasmio Demo 的 72dp 顶部留白，避免与顶部胶囊和下拉刷新指示器视觉紧贴或重叠。
+    val topTabBarActive = LocalSonifyTopTabBarActive.current
+    val fullPaneWidthPx = LocalSonifyFullPaneWidthPx.current
+    val effectiveExtraTopPadding =
+        if (topTabBarActive && extraTopPadding < 14.dp) 14.dp else extraTopPadding
     // Nexio 式二态折叠：大标题触及栏缘前不透明、没入后小标题才出现、松手吸附到两端
-    val collapse = rememberTitleCollapse(state, extraTopPadding)
-    val showIndexBar = indexBarLabels.isNotEmpty() && onIndexSelect != null
+    val collapse = rememberTitleCollapse(state, effectiveExtraTopPadding)
 
-    // 默认右上角图标：用于一级 Tab 页面（Home / Discovery / Library / Search）。
-    // 当调用方没有自定义 rightBarIcon 但传了 topRightIcon + onTopRightIcon 时，
-    // 自动用 TitleBarIcon（液态玻璃圆钮：42dp 底 + 23dp 图标，页面顶部平底、
-    // 滚动后毛玻璃+投影，材质见 LiquidTopBarButton）渲染。
-    // 该图标渲染在 TitleBar 顶部（与大标题上方），不受大标题 37dp 下移影响。
     val effectiveRightBarIcon: @Composable (RowScope.() -> Unit)? =
         rightBarIcon ?: if (topRightIcon != null && onTopRightIcon != null) {
             {
@@ -688,71 +756,123 @@ private fun BaseTitleList(
             }
         } else null
 
-    // blit=true：Base 页底色恒为 LocalTitlePageColor（无 provider 时即主题白/黑，与
-    // shell 的 colorScheme.background 严格相等），种子色与真实背景逐像素一致，
-    // 录制层可直接上屏，省掉整页内容的第二遍绘制。
-    //
-    // 封面取色渐变激活时（LocalPageGradient 非空）种子改画渐变；渐变与底色画在
-    // 同一层里，blit 前提依旧成立（见 rememberTitleBackdrop 文档）。
     val pageGradient = LocalPageGradient.current
-    val titleBackdrop = rememberTitleBackdrop(blit = true, gradient = pageGradient)
+    val pageColor = LocalTitlePageColor.current ?: MaterialTheme.colorScheme.background
+    val pageColorState = rememberUpdatedState(pageColor)
+    // 使用默认 DefaultOnDraw + reuseContent = true：整页仅执行一遍录制并直接复用上屏。
+    val titleBackdrop = rememberGlasmioLayerBackdrop()
+    val registeredCleanBackdrop = rememberRegisteredActiveContentBackdrop(titleBackdrop)
     val overlayHost = remember { TitleOverlayHost() }
-    val titleBackdropEnabled = remember(collapse, overlayHost, effectiveRightBarIcon, titleBackdrop, state) {
-        {
-            // 卡片转场期间底页静止缩放且顶栏已持有采样画面时冻结双遍录制，
-            // 用户在返回期通过共享手势主动拖动底页（state.isScrollInProgress）时立即恢复实时采样。
-            val frozenForCallerTransition =
-                yos.music.player.ui.navigation.cirro.CirroTransitionTracker.isCallerTransitioning &&
-                    titleBackdrop.contentVersion > 0 &&
-                    !state.isScrollInProgress &&
-                    overlayHost.slots.isEmpty()
-            !frozenForCallerTransition && (
+    val hasRecordedBackdrop = remember(titleBackdrop) { BooleanArray(1) }
+    val pageFrozen = yos.music.player.ui.navigation.cirro.LocalCirroPageFrozen.current
+    val captureEnabled by remember(collapse, overlayHost, effectiveRightBarIcon, onBack, leftBarIcon, registeredCleanBackdrop, pageFrozen) {
+        derivedStateOf {
+            val needed = registeredCleanBackdrop ||
                 collapse.showBarBackground.value ||
-                    overlayHost.slots.isNotEmpty() ||
-                    (!SettingsLibrary.BarBlurEffect && effectiveRightBarIcon != null)
-            )
+                overlayHost.slots.isNotEmpty() ||
+                (SettingsLibrary.BarBlurEffect && (onBack != null || effectiveRightBarIcon != null || leftBarIcon != null)) ||
+                (!SettingsLibrary.BarBlurEffect && effectiveRightBarIcon != null)
+            needed &&
+                !(yos.music.player.ui.navigation.cirro.CirroTransitionTracker.isCallerTransitioning && hasRecordedBackdrop[0]) &&
+                !(pageFrozen() && hasRecordedBackdrop[0])
         }
     }
-    val titleBackdropClipRect = remember<androidx.compose.ui.graphics.drawscope.DrawScope.() -> androidx.compose.ui.geometry.Rect?>(
-        overlayHost
-    ) {
-        {
-            if (overlayHost.slots.isNotEmpty()) null
-            else androidx.compose.ui.geometry.Rect(
-                0f,
-                0f,
-                size.width,
-                200.dp.toPx().coerceAtMost(size.height)
-            )
+    val statusBarTopPx = rawStatusBarsTopPx()
+    val density = LocalDensity.current
+    val topBandCaptureHeight = remember(statusBarTopPx, density) {
+        // 顶栏最大采样深度 = 状态栏 + 54dp 顶栏 + 34dp 渐进模糊尾 + 10dp 半径 + 20dp 安全裕量
+        with(density) { statusBarTopPx.toDp() + 118.dp }
+    }
+    val maxCaptureHeight by remember(overlayHost, topBandCaptureHeight, registeredCleanBackdrop) {
+        derivedStateOf {
+            // 注册为纯净页面源时保持 Dp.Unspecified，走 LayerBackdropNode 单层 reuseContent 快路径
+            // 并同时覆盖底部 240dp 区域供底栏/迷你播放器切片采样。
+            if (registeredCleanBackdrop || overlayHost.needsFullBackdrop) Dp.Unspecified else topBandCaptureHeight
         }
     }
 
+    val topBandSource = rememberSonifyTitleTopBandSource(backdrop = titleBackdrop)
     CompositionLocalProvider(
-        LocalTitlePageBackdrop provides titleBackdrop,
+        LocalTitlePageGlasmioBackdrop provides titleBackdrop,
         LocalTitleOverlayHost provides overlayHost,
-        LocalParentVerticalScrollState provides state,
     ) {
-        Box(Modifier.fillMaxSize()) {
-            val listContent: @Composable () -> Unit = {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { topBandSource.rootCoordinates[0] = it }
+        ) {
+            val sidebarMorphing = LocalSonifySidebarMorphing.current
+            val morphWidthModifier = if (stableWidthDuringSidebarMorph && fullPaneWidthPx > 0) {
+                Modifier
+                    .clipToBounds()
+                    .layout { measurable, constraints ->
+                        val measureWidth = if (sidebarMorphing()) {
+                            maxOf(constraints.maxWidth, fullPaneWidthPx)
+                        } else {
+                            constraints.maxWidth
+                        }
+                        val placeable = measurable.measure(
+                            constraints.copy(
+                                minWidth = measureWidth,
+                                maxWidth = measureWidth,
+                            )
+                        )
+                        layout(constraints.maxWidth, placeable.height) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
+            } else {
+                Modifier
+            }
+            // 必须包在独立的父 Box 上而非直接挂在 LazyColumn 自身：
+            // Compose 的 LayoutNode.remeasure 仅在 LayoutNode 边界命中约束缓存；
+            // 包在父 Box 上后，子 LazyColumn 在整个 400ms 侧栏形变期收到的永远是完全一致的
+            // Constraints.fixed(fullPaneWidthPx, H)，直接走 0ms 约束快路径，彻底跳过全树重测。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(morphWidthModifier)
+            ) {
                 LazyColumn(
                     state = state,
                     userScrollEnabled = userScrollEnabled,
                     modifier = Modifier
                         .fillMaxSize()
+                        .graphicsLayer()
                         .titleCollapseTouchTracker(collapse)
-                        .layerBackdrop(
-                            titleBackdrop,
-                            enabled = titleBackdropEnabled,
-                            clipRect = titleBackdropClipRect
+                        .recordTitleTopBand(
+                            source = topBandSource,
+                            backdrop = titleBackdrop,
+                            maxHeight = topBandCaptureHeight,
+                            active = { captureEnabled },
+                            fullPaneWidthPx = fullPaneWidthPx,
                         )
+                        .conditionalLayerBackdrop(
+                            backdrop = titleBackdrop,
+                            captureEnabled = captureEnabled,
+                            maxCaptureHeight = maxCaptureHeight,
+                            reuseContent = true,
+                        )
+                        .trackBackdropPosition(titleBackdrop)
+                        .drawBehind {
+                            val active = pageGradient?.current()
+                            if (active != null) {
+                                drawRect(brush = active.brush)
+                            } else {
+                                drawRect(color = pageColorState.value)
+                            }
+                            if (captureEnabled) {
+                                hasRecordedBackdrop[0] = true
+                            }
+                        }
                         .overScrollVertical(offsetObserver = refresh.offsetObserver)
                         .observeBottomChromePageScroll(state),
                     flingBehavior = rememberOverscrollFlingBehavior { state },
                     contentPadding = PaddingValues(
-                        top = 54.dp + extraTopPadding,
+                        top = 54.dp + effectiveExtraTopPadding,
                     )
                 ) {
-                    item("title") {
+                    item("title", contentType = "title_header") {
                         Column(
                             (if (revealIndex != null)
                                 yos.music.player.ui.launch.launchRevealModifier(revealIndex)
@@ -771,19 +891,18 @@ private fun BaseTitleList(
                         }
                     }
                     content()
-                    item("navbar") {
+                    item("navbar", contentType = "navbar_spacer") {
                         Spacer(modifier = Modifier.navigationBarsHeight(bottomPadding))
                     }
                 }
             }
 
-            listContent()
             if (onRefresh != null) {
                 MochiRefreshIndicator(
                     refresh,
                     Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 54.dp + extraTopPadding),
+                        .padding(top = 54.dp + effectiveExtraTopPadding),
                     scrollAway = {
                         if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset.toFloat()
                         else Float.MAX_VALUE
@@ -791,31 +910,36 @@ private fun BaseTitleList(
                 )
             }
 
-            TitleBar(
-                title = title,
-                onBack = onBack,
-                showSmallTitle = collapse.showSmallTitle,
-                backdrop = titleBackdrop,
-                barBackgroundVisible = collapse.showBarBackground,
-                rightBarIcon = effectiveRightBarIcon,
-                leftBarIcon = leftBarIcon
-            )
+            GlasmioBackdropProvider(titleBackdrop) {
+                CompositionLocalProvider(LocalTitleTopBandSource provides topBandSource) {
+                    TitleBar(
+                        title = title,
+                        onBack = onBack,
+                        showSmallTitle = collapse.showSmallTitle,
+                        backdrop = titleBackdrop,
+                        barBackgroundVisible = collapse.showBarBackground,
+                        rightBarIcon = effectiveRightBarIcon,
+                        leftBarIcon = leftBarIcon
+                    )
+                }
 
-            if (showIndexBar) {
-                MochiIndexBar(
-                    labels = indexBarLabels,
-                    onSelect = onIndexSelect!!,
-                    onDragActiveChange = { active -> collapse.touchActive.value = active },
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .padding(top = 54.dp, bottom = 110.dp, end = 2.dp)
-                )
+                val indexSelect = onIndexSelect
+                if (indexBarLabels.isNotEmpty() && indexSelect != null) {
+                    MochiIndexBar(
+                        labels = indexBarLabels,
+                        onSelect = indexSelect,
+                        onDragActiveChange = { active -> collapse.touchActive.value = active },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .padding(top = 54.dp, bottom = 110.dp, end = 2.dp)
+                    )
+                }
+
+                // 页面级弹层宿主：渲染在列表与顶栏之上（设置页下拉玻璃弹层）
+                TitleOverlayHostSlot(overlayHost)
             }
-
-            // 页面级弹层宿主：渲染在列表与顶栏之上（设置页下拉玻璃弹层）
-            TitleOverlayHostSlot(overlayHost)
         }
     }
 }
@@ -826,11 +950,12 @@ private fun BaseTitleList(
  */
 @Composable
 fun rememberAlpha(state: LazyListState): State<Float> {
-    return remember("BaseTitle_alpha") {
+    return remember(state) {
         derivedStateOf {
-            val currentOffsetY =
-                state.layoutInfo.visibleItemsInfo.find { it.index == 0 }?.offset ?: -1
-            val height = state.layoutInfo.visibleItemsInfo.find { it.index == 0 }?.size ?: -1
+            val item = state.layoutInfo.visibleItemsInfo.firstOrNull()
+            if (item == null || item.index != 0) return@derivedStateOf 0f
+            val currentOffsetY = item.offset
+            val height = item.size
             when {
                 currentOffsetY + height <= 0 -> 0f
                 else -> (1f + ((currentOffsetY.toFloat() / height) * 1.8f)).coerceAtLeast(0f)
@@ -844,7 +969,7 @@ fun rememberAlpha(state: LazyListState): State<Float> {
  */
 @Composable
 fun rememberShowSmallTitle(alpha: State<Float>, state: LazyListState): State<Boolean> {
-    return remember("BaseTitle_showSmallTitle") {
+    return remember(alpha, state) {
         derivedStateOf {
             alpha.value <= 0f && state.layoutInfo.visibleItemsInfo.isNotEmpty()
         }
@@ -891,15 +1016,16 @@ class TitleCollapseState(
 fun Modifier.titleCollapseTouchTracker(state: TitleCollapseState): Modifier =
     pointerInput(state) {
         awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
-            android.util.Log.d("TitleCollapse", "touch DOWN")
+            awaitFirstDown(
+                requireUnconsumed = false,
+                pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial,
+            )
             state.touchActive.value = true
             // 等所有指针抬起（本版本 awaitAllPointersUp 为 internal，手写等价逻辑）
             while (true) {
-                val event = awaitPointerEvent()
+                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                 if (event.changes.all { !it.pressed }) break
             }
-            android.util.Log.d("TitleCollapse", "touch UP")
             state.touchActive.value = false
         }
     }
@@ -924,7 +1050,7 @@ fun rememberTitleCollapse(state: LazyListState, extraTopPadding: Dp = 0.dp): Tit
     rememberTitleCollapseImpl(
         scrollable = state,
         firstItemInfo = {
-            state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }
+            state.layoutInfo.visibleItemsInfo.firstOrNull()?.takeIf { it.index == 0 }
                 ?.let { Pair(it.offset, it.size) }
         },
         isLayoutReady = { state.layoutInfo.totalItemsCount > 0 },
@@ -936,7 +1062,7 @@ fun rememberTitleCollapse(state: LazyGridState, extraTopPadding: Dp = 0.dp): Tit
     rememberTitleCollapseImpl(
         scrollable = state,
         firstItemInfo = {
-            state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }
+            state.layoutInfo.visibleItemsInfo.firstOrNull()?.takeIf { it.index == 0 }
                 ?.let { Pair(it.offset.y, it.size.height) }
         },
         isLayoutReady = { state.layoutInfo.totalItemsCount > 0 },
@@ -981,7 +1107,7 @@ private fun rememberTitleCollapseImpl(
     val showSmallTitle = states.third
 
     // 松手吸附（Nexio settleAppBar 等价）：过渡区内停住时滚向更近的端点。
-    // 触发用「offset 稳定 150ms」而不是等 isScrollInProgress=false——惯性衰减动画有
+    // 触发用「offset 稳定 50ms」而不是等 isScrollInProgress=false——惯性衰减动画有
     // 数百毫秒的亚像素隐形尾巴，视觉已停但状态仍算滚动中，等它会延迟数秒。
     // 吸附动画用 dispatchRawDelta 直写（不经滚动锁）：animateScrollBy 会排在仍在
     // 运行的衰减动画后面，锁等待同样造成延迟。手指按住时暂停吸附（touchActive），
@@ -1034,13 +1160,20 @@ private fun rememberTitleCollapseImpl(
 
         // ① 视觉静止 50ms 即吸附（≈120Hz 下 3-4 帧无位移，手指按住时暂缓）。
         // 不能为 0：需要确认惯性确实停了，否则惯性中途就抢滚。
-        var stable: Job? = null
         launch {
+            // Keep one timer per burst. Each offset change only moves the deadline.
+            var stable: Job? = null
+            var deadline = 0L
             snapshotFlow { currentFirstItem()?.first }
                 .collect {
-                    stable?.cancel()
+                    deadline = android.os.SystemClock.uptimeMillis() + 50L
+                    if (stable?.isActive == true) return@collect
                     stable = launch {
-                        delay(50)
+                        while (true) {
+                            val remaining = deadline - android.os.SystemClock.uptimeMillis()
+                            if (remaining <= 0L) break
+                            delay(remaining)
+                        }
                         if (!fingerDown.value) evaluate()
                     }
                 }
@@ -1053,46 +1186,42 @@ private fun rememberTitleCollapseImpl(
             }
     }
 
-    return TitleCollapseState(largeTitleAlpha, showBarBackground, showSmallTitle, touchActive)
+    return remember(states, touchActive) {
+        TitleCollapseState(largeTitleAlpha, showBarBackground, showSmallTitle, touchActive)
+    }
 }
 
 /**
- * TitleBar 向顶栏图标按钮透传的玻璃参数：采样源 + 滚动联动的两个透明度。
+ * TitleBar 向顶栏图标按钮透传 Glasmio 玻璃采样源与滚动联动的透明度。
  * TitleBarIcon 在调用方组合（如 NormalMusic 的 rightBarIcon），拿不到 TitleBar
  * 内部作用域，故经 CompositionLocal 透传；TitleBar 调用 rightBarIcon() 时 provide。
  */
 internal class TitleBarGlassContext(
-    val backdrop: Backdrop,
+    val backdrop: GlasmioBackdrop,
     val backdropAlpha: () -> Float,
-    val shadowAlpha: () -> Float
 )
 
 internal val LocalTitleBarGlass = compositionLocalOf<TitleBarGlassContext?> { null }
 
 /**
- * 顶栏「更多」下拉菜单的采样源：「页面原始内容 + 顶栏材质表面」的组合层。
+ * 顶栏「更多」下拉菜单的 Glasmio 采样源：「页面原始内容 + 顶栏材质表面」的组合层。
  *
  * 与 [LocalTitleBarGlass] 分开两条的**唯一原因**是开关语义不同：那条同时充当
- * 「这颗钮是不是液态玻璃圆钮」的开关（[TitleBarIcon] 据此选 42dp 玻璃钮或 28dp
- * 扁平圆钮），只能在「工具栏液态玻璃」开启时 provide；本条的消费者是
- * [yos.music.player.ui.widgets.dropdown.TitleBarGlassMenu]，两种开关状态下都应该
- * 采到「顶栏已经模糊 + 叠过页面底色」的表面 —— 关闭玻璃时顶栏本身退化为均匀
- * 14dp 模糊 + 0.7 页面色，同样把结果导出进 barSurfaceBackdrop，这里照样组合。
- *
- * 顶栏材质节点住在 AnimatedVisibility 里：滚回顶部后节点卸载，但导出层
- * **不会**留下过期快照 —— detach 时 [com.kyant.backdrop.backdrops.LayerBackdrop]
- * 的 layerCoordinates 被清空，采样直接 return（DrawBackdropNode.onDetach），
- * 组合结果此时退化为纯页面内容。
- *
- * 类型是 [Backdrop] 而非 LayerBackdrop：下发的是 [rememberCombinedBackdrop] 的组合层。
+ * 「这颗钮是不是液态玻璃圆钮」的开关（[TitleBarIcon] 据此选 42dp 玻璃钮或磨砂圆钮），
+ * 只能在「工具栏液态玻璃」开启时 provide；本条在两种开关状态下都下发给顶栏菜单。
  */
-internal val LocalTitleBarMenuBackdrop = compositionLocalOf<Backdrop?> { null }
+internal val LocalTitleBarMenuBackdrop = compositionLocalOf<GlasmioBackdrop?> { null }
 
 /**
- * 设置页玻璃弹层（LiquidDropdown）的采样源：Title 页滚动内容层背景。
- * 弹层用它对背后的列表内容做 vibrancy+blur 玻璃化；无上下文时弹层走近实色兜底。
+ * 顶栏采样源（页面 Hero / 封面）的刷新世代信号。
  */
-val LocalTitlePageBackdrop = compositionLocalOf<LayerBackdrop?> { null }
+internal val LocalTitleBackdropContentEpoch = compositionLocalOf<(() -> Int)?> { null }
+
+/**
+ * Glasmio 原生页面级采样源：供 `Title` 页及其覆盖层弹层（`LiquidDropdown` / `ListPopup` /
+ * `TitleBarGlassMenu`）直接采样页面内容层。
+ */
+val LocalTitlePageGlasmioBackdrop = compositionLocalOf<GlasmioLayerBackdrop?> { null }
 
 /**
  * 页面级弹层宿主：设置页下拉弹层渲染在 Title 页根 Box 顶层，与页面同窗口同帧。
@@ -1161,70 +1290,104 @@ internal fun TitleOverlayHostSlot(host: TitleOverlayHost) {
 fun TitleBarIcon(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
+    painter: Painter? = null,
+    iconSize: Dp = 23.dp,
+    contentDescription: String? = null,
     onBack: (() -> Unit)? = null,
     // 扁平分支（未开「工具栏液态玻璃」）的图标着色；默认主题红。
     // 玻璃分支无需此参数：LiquidTopBarButton 用固定表面色 + 页面提取色 tint。
-    contentColor: Color? = null
+    contentColor: Color? = null,
+    actionKey: Any? = null,
+    visualKey: Any? = null,
 ) {
-    if (icon == null) return
+    val resolvedPainter = painter ?: icon?.let { rememberVectorPainter(it) } ?: return
     val glass = LocalTitleBarGlass.current
+    if (LocalSonifyHeaderActionCollector.current != null) {
+        if (glass != null) {
+            val hapticFeedback = LocalHapticFeedback.current
+            val currentOnBack = rememberUpdatedState(onBack)
+            SonifyHeaderAction(
+                actionKey = actionKey ?: icon?.name ?: contentDescription ?: currentCompositeKeyHash,
+                visualKey = visualKey ?: icon?.name ?: painter ?: "icon",
+                contentDescription = contentDescription,
+                glassHosted = true,
+                onClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                    currentOnBack.value?.invoke()
+                },
+            ) {
+                Icon(
+                    painter = resolvedPainter,
+                    contentDescription = null,
+                    modifier = Modifier.size(iconSize),
+                    tint = LocalGlassColors.current.content,
+                )
+            }
+        } else {
+            SonifyHeaderAction(
+                actionKey = actionKey ?: icon?.name ?: contentDescription ?: currentCompositeKeyHash,
+                visualKey = visualKey ?: icon?.name ?: painter ?: "icon",
+                contentDescription = contentDescription,
+                glassHosted = false,
+            ) {
+                TitleBarIcon(
+                    modifier, icon, painter, iconSize, contentDescription, onBack, contentColor,
+                    actionKey, visualKey,
+                )
+            }
+        }
+        return
+    }
     if (glass != null) {
-        // 液态玻璃圆钮（NexioSchedule LiquidTopBarButton 材质）：页面在顶部时是
-        // 半透明平底圆，滚动后变毛玻璃 + 投影；尺寸从 28dp 增至 42dp、图标 19→23dp。
-        // 图标着色沿用 Nexio 原版（浅色黑 85% / 深色白 85%），如需主题红改
-        // LiquidTopBarButton 的 iconTint 调用处即可。
-        Box(
-            modifier = Modifier
-                .padding(end = 10.dp)
-                .then(modifier)
-        ) {
+        // 独立回退（预览/无持久化宿主）：直接渲染 Glasmio 44dp 圆钮，由外层 GlasmioToolbarActionGroup 管间距与融合。
+        Box(modifier = modifier) {
             LiquidTopBarButton(
                 onClick = { onBack?.invoke() },
                 backdrop = glass.backdrop,
-                icon = rememberVectorPainter(icon),
-                contentDescription = null,
-                iconSize = 23.dp,
+                icon = resolvedPainter,
+                contentDescription = contentDescription,
+                iconSize = iconSize,
                 backdropAlpha = glass.backdropAlpha,
-                shadowAlpha = glass.shadowAlpha,
-                // 同返回键：圆底未出现时图标压在页面背景上，用页面文字色自适应
-                idleIconTint = contentColor,
-                draggable = true
+                idleIconTint = null,
+                draggable = true,
             )
         }
     } else {
         val isLightTheme = !isFlamingoInDarkMode()
-        val pageBackdrop = LocalTitlePageBackdrop.current
-        val accentTint = LocalTitleBarAccentTint.current
+        val pageBackdrop: GlasmioBackdrop? = LocalSonifyHeaderBackdrop.current
+            ?: LocalTitlePageGlasmioBackdrop.current
         val frostedScale = frostedBlurScale
         val surfaceColor = frostedTopBarSurfaceColor(isLightTheme)
         val borderColor = frostedTopBarBorderColor(isLightTheme)
         val iconTint = frostedTopBarIconTint(isLightTheme)
-        val frostedEffects: com.kyant.backdrop.BackdropEffectScope.() -> Unit =
+        val frostedEffects: GlasmioBackdropEffectScope.() -> Unit =
             remember(frostedScale) {
-                { blur(TitleBarFrostedBlurDp.toPx() * frostedScale) }
+                {
+                    val radiusPx = TitleBarFrostedBlurDp.toPx() * frostedScale
+                    if (radiusPx > 0.01f) glasmioBlur(radiusPx)
+                }
+            }
+        val circleShapeProvider = remember { { CircleShape } }
+        val frostedSurfaceDraw: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit =
+            remember(surfaceColor) {
+                {
+                    drawRect(surfaceColor)
+                }
             }
         val backdropModifier = if (pageBackdrop != null) {
-            Modifier.drawBackdrop(
+            Modifier.glasmioDrawBackdrop(
                 backdrop = pageBackdrop,
-                shape = { CircleShape },
+                shape = circleShapeProvider,
                 effects = frostedEffects,
                 highlight = null,
                 shadow = null,
-                onDrawSurface = {
-                    drawRect(surfaceColor)
-                    if (accentTint != null && accentTint.alpha > 0.005f) {
-                        drawRect(accentTint)
-                    }
-                }
+                onDrawSurface = frostedSurfaceDraw,
             )
         } else {
             Modifier.background(surfaceColor, CircleShape)
         }
         Box(
             modifier = Modifier
-                // TitleBar 内容区已在外层 Box(629 行)做过 statusBarsPadding，
-                // 此处再加会让 accompanist inset 二次扣高、按钮变形，见 TitleBar 注释。
-                .padding(end = 10.dp)
                 .size(42.dp)
                 .clip(CircleShape)
                 .then(backdropModifier)
@@ -1239,66 +1402,153 @@ fun TitleBarIcon(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(23.dp),
+                painter = resolvedPainter,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(iconSize),
                 tint = iconTint
             )
         }
     }
 }
 
+@Composable
+private fun TitleBarBackButton(
+    onBack: () -> Unit,
+    backdrop: GlasmioBackdrop,
+    glassAlpha: () -> Float,
+    barVisible: State<Boolean>,
+    alwaysShowButtonGlass: Boolean,
+    backIconTint: Color?,
+) {
+    val backIcon = painterResource(R.drawable.ic_back)
+    val description = stringResource(R.string.artist_detail_back)
+    if (SettingsLibrary.BarBlurEffect) {
+        LiquidTopBarButton(
+            onClick = onBack,
+            backdrop = backdrop,
+            icon = backIcon,
+            contentDescription = description,
+            iconSize = 18.dp,
+            iconOffset = DpOffset((-2).dp, 0.dp),
+            backdropAlpha = glassAlpha,
+            idleIconTint = null,
+            draggable = true,
+        )
+    } else {
+        val showFlatPill = alwaysShowButtonGlass && !barVisible.value
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .then(
+                    if (showFlatPill) Modifier.clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.28f)) else Modifier
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onBack,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = backIcon,
+                contentDescription = description,
+                modifier = Modifier.size(18.dp),
+                tint = if (showFlatPill) Color.White
+                    else (backIconTint ?: MaterialTheme.colorScheme.primary),
+            )
+        }
+    }
+}
+
 /**
- * 顶栏：滚动离屏后浮现小标题（18.5sp Bold）+ 模糊/纯色背景 + 返回按钮。
+ * 顶栏：滚动离屏后浮现小标题（18.5sp Bold）+ Glasmio 渐进模糊/磨砂背景 + 返回按钮。
  * 参考页由 BaseTitleList/BaseTitleGrid 调用；自带滚动列表的详情页可直接复用
- * （需自行准备 [showSmallTitle] 与 [backdrop]，见 rememberShowSmallTitle/rememberTitleBackdrop）。
+ * （需自行准备 [showSmallTitle] 与 [backdrop]，见 rememberShowSmallTitle/rememberGlasmioTitleBackdrop）。
  */
 @Composable
 fun TitleBar(
     title: String,
     onBack: (() -> Unit)?,
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
-    /**
-     * 顶栏左侧槽位（与 [rightBarIcon] 同一行、同一高度，只是靠左）。
-     *
-     * 一级 Tab 页（资料库）在无返回键时用它放账号头像：位置与「更多」圆钮齐平对称，
-     * 不占大标题那行，因此大标题 37dp 下移与滚动折叠全都不受影响。
-     * 有 [onBack] 时该槽位不渲染（返回键优先，避免两个控件叠在左端）。
-     */
     leftBarIcon: @Composable (RowScope.() -> Unit)? = null,
     showSmallTitle: State<Boolean>,
-    // 页面内容录制层（见 rememberTitleBackdrop）。必须是 LayerBackdrop：顶栏材质要把
-    // 自己的绘制结果导出成第二个层，供栏内玻璃圆钮采样。
-    backdrop: LayerBackdrop,
-    // 顶栏背景（模糊+渐变）与玻璃按钮的可见时机。默认与小标题同拍；
-    // Base 页传入"任何滚动即出现"的状态（Nexio 式常驻顶栏），让大标题从玻璃下穿过。
+    backdrop: GlasmioBackdrop,
     barBackgroundVisible: State<Boolean>? = null,
-    // 关闭「工具栏液态玻璃」时的返回键着色。默认仍是主题红（primary），
-    // 页面底色不是主题色的页面（如在线专辑详情的封面色底）传入自身文字色。
-    // 玻璃分支无需此参数：LiquidTopBarButton 自带固定高对比度玻璃底。
     backIconTint: Color? = null,
-    // 全屏封面详情页（Hero 出血到状态栏背后）：即使未滚动也保持顶栏圆钮玻璃底可见，
-    // 避免纯图标落在封面高亮或杂色角落时难以辨认。
-    alwaysShowButtonGlass: Boolean = false
+    alwaysShowButtonGlass: Boolean = false,
+    backdropContentEpoch: (() -> Int)? = null,
 ) {
     val barVisible = barBackgroundVisible ?: showSmallTitle
-    val buttonGlassVisible = alwaysShowButtonGlass || barVisible.value
+    // iOS 27 / Glasmio 1:1 规范：开启液态玻璃时，顶栏圆钮常驻浮起为 GlasmioIconButton
+    val buttonGlassVisible = SettingsLibrary.BarBlurEffect || alwaysShowButtonGlass || barVisible.value
     val glassBackdropAlpha = remember { Animatable(if (buttonGlassVisible) 1f else 0f) }
-    val glassShadowAlpha = remember { Animatable(if (buttonGlassVisible) 1f else 0f) }
     LaunchedEffect(buttonGlassVisible) {
         val target = if (buttonGlassVisible) 1f else 0f
-        launch { glassBackdropAlpha.animateTo(target, tween(150)) }
-        launch { glassShadowAlpha.animateTo(target, tween(150)) }
+        glassBackdropAlpha.animateTo(target, tween(150))
     }
-    // 顶栏玻璃圆钮的采样源 = 页面原始内容 + 顶栏材质表面。
-    // 顶栏材质把自己的绘制结果（模糊 / 页面底色 / 尾部淡出）导出进 barSurfaceBackdrop，
-    // 圆钮再采样两者的组合：钮内画面与它背后真正的顶栏表面一致，而不是栏下原始内容
-    // （只采样原始内容会让钮内比周围更清晰、且缺顶栏底色）。
-    // 两个层都必须在 AnimatedVisibility 之外创建：材质节点会随进出场挂载/卸载，
-    // 而圆钮始终持有这个采样源。
-    val barSurfaceBackdrop = rememberLayerBackdrop()
-    val barGlassBackdrop = rememberCombinedBackdrop(backdrop, barSurfaceBackdrop)
-    val backIcon = painterResource(id = R.drawable.ic_back)
+    // 1:1 对齐 Glasmio Demo（GlasmioNavigationHeader）：顶栏圆钮直接采样页面内容层 backdrop，
+    // 不再通过 exportedBackdrop + CombinedBackdrop 二次导出 1280x406/2800x259 顶栏层，
+    // 消除每个顶栏圆钮额外触发的嵌套 RenderNode prepareTree 遍历与整宽 FBO 开销。
+    val sharedButtons = RegisterSonifyHeader(
+        leading = {
+            if (onBack != null) {
+                val backDescription = stringResource(R.string.artist_detail_back)
+                if (SettingsLibrary.BarBlurEffect) {
+                    val backIcon = painterResource(R.drawable.ic_back)
+                    val hapticFeedback = LocalHapticFeedback.current
+                    val currentOnBack = rememberUpdatedState(onBack)
+                    SonifyHeaderAction(
+                        actionKey = "navigation-back",
+                        visualKey = "navigation-back",
+                        contentDescription = backDescription,
+                        groupKey = SonifyHeaderLeadingGroupKey,
+                        glassHosted = true,
+                        onClick = {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                            currentOnBack.value()
+                        },
+                    ) {
+                        Icon(
+                            painter = backIcon,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .offset(x = (-2).dp),
+                            tint = LocalGlassColors.current.content,
+                        )
+                    }
+                } else {
+                    SonifyHeaderAction(
+                        actionKey = "navigation-back",
+                        visualKey = "navigation-back",
+                        contentDescription = backDescription,
+                        groupKey = SonifyHeaderLeadingGroupKey,
+                        glassHosted = false,
+                    ) {
+                        TitleBarBackButton(
+                            onBack, backdrop, { glassBackdropAlpha.value }, barVisible,
+                            alwaysShowButtonGlass, backIconTint,
+                        )
+                    }
+                }
+            } else {
+                leftBarIcon?.invoke(this)
+            }
+        },
+        trailing = {
+            val rowScope = this
+            CompositionLocalProvider(
+                LocalTitleBarGlass provides if (SettingsLibrary.BarBlurEffect) {
+                    TitleBarGlassContext(backdrop) { glassBackdropAlpha.value }
+                } else null,
+                LocalTitleBarMenuBackdrop provides backdrop,
+                LocalTitleBackdropContentEpoch provides backdropContentEpoch,
+            ) {
+                rightBarIcon?.invoke(rowScope)
+            }
+        },
+    )
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1310,38 +1560,43 @@ fun TitleBar(
             enter = fadeIn(animationSpec = tween(120)),
             exit = fadeOut(animationSpec = tween(120))
         ) {
+            val topBandSource = LocalTitleTopBandSource.current
+            val barBlurBackdrop = if (topBandSource != null) {
+                rememberTitleTopBandCanvasBackdrop(topBandSource, selfCoords = null)
+            } else {
+                backdrop
+            }
             Spacer(
                 modifier = Modifier
                     .then(
                         if (SettingsLibrary.BarBlurEffect) {
-                            // 顶栏表面色 = 页面底色：设置页是分组灰、其余页白/黑。
-                            // 若这里仍写死近白，灰底设置页的顶栏会被染白而与背景脱节。
                             val pageColor = titleBarPageColor()
-                            // 真·渐进模糊：半径随 Y 从 12dp 连续收到 0，并向栏下多延伸
-                            // 40dp 作为淡出尾巴（见 titleBarProgressiveBlur）。
-                            // 这样淡出不会被顶栏底边裁断，过渡长度也更接近原参考实现。
                             titleBarProgressiveBlur(
-                                backdrop = backdrop,
+                                backdrop = barBlurBackdrop,
                                 tintColor = pageColor,
-                                exportedBackdrop = barSurfaceBackdrop
+                                exportedBackdrop = null,
                             )
                         } else {
-                            // 关闭"工具栏液态玻璃"：顶栏退化为均匀模糊——采样顶栏下方内容做
-                            // 恒定半径模糊，并叠一层半透明页面底色，取代原先的纯色块。
-                            // 走的是本库的 drawPlainBackdrop + blur，与底栏/迷你条的
-                            // drawBackdrop 材质同一套 backdrop 链路（都不是 Haze）。
-                            //
-                            // exportedBackdrop 与玻璃分支同等传：栏内玻璃控件（顶栏「更多」
-                            // 下拉菜单）要采样「模糊 + 0.7 底色」之后的表面，而不是栏下原始
-                            // 内容。导出内容 = drawBackdropLayer + onDrawSurface，不含节点自身
-                            // 内容（见 DrawBackdropNode.drawCardContents）。
                             val pageColor = titleBarPageColor()
-                            Modifier.drawPlainBackdrop(
-                                backdrop = backdrop,
-                                shape = { androidx.compose.ui.graphics.RectangleShape },
-                                effects = { blur(TitleBarFrostedBlurDp.toPx() * frostedBlurScale) },
-                                exportedBackdrop = barSurfaceBackdrop,
-                                onDrawSurface = { drawRect(pageColor.copy(alpha = 0.7f)) }
+                            val rectShape = remember { { androidx.compose.ui.graphics.RectangleShape } }
+                            val frostedScale = frostedBlurScale
+                            val frostedEffects: GlasmioBackdropEffectScope.() -> Unit =
+                                remember(frostedScale) {
+                                    {
+                                        val radiusPx = TitleBarFrostedBlurDp.toPx() * frostedScale
+                                        if (radiusPx > 0.01f) glasmioBlur(radiusPx)
+                                    }
+                                }
+                            val frostedSurface: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit =
+                                remember(pageColor) {
+                                    { drawRect(pageColor.copy(alpha = 0.7f)) }
+                                }
+                            Modifier.glasmioDrawPlainBackdrop(
+                                backdrop = barBlurBackdrop,
+                                shape = rectShape,
+                                effects = frostedEffects,
+                                exportedBackdrop = null,
+                                onDrawSurface = frostedSurface,
                             )
                         }
                     )
@@ -1361,66 +1616,17 @@ fun TitleBar(
                     .padding(top = 5.dp)
             ) {
                 Box(Modifier.height(48.dp), contentAlignment = Alignment.CenterStart) {
-                    if (onBack != null) {
+                    if (onBack != null && !sharedButtons) {
                         // start 16dp：圆钮左缘与设置页卡片（RoundColumn）左缘对齐。
                         Box(Modifier.padding(start = 16.dp)) {
-                            if (SettingsLibrary.BarBlurEffect) {
-                                // 返回键为液态玻璃圆钮（NexioSchedule 材质）：42dp 圆 +
-                                // ic_back 18dp、x -2dp 光学偏移（25dp 实测过大，用户反馈缩小）；
-                                // 按住可拖动（高光跟手 + 倾斜 + 松手回弹）。图标着色见 LiquidTopBarButton。
-                                LiquidTopBarButton(
-                                    onClick = onBack,
-                                    // 采样"页面内容 + 顶栏材质表面"的组合层，
-                                    // 而不是栏下原始内容，见 barGlassBackdrop 注释。
-                                    backdrop = barGlassBackdrop,
-                                    icon = backIcon,
-                                    contentDescription = null,
-                                    iconSize = 18.dp,
-                                    iconOffset = DpOffset((-2).dp, 0.dp),
-                                    backdropAlpha = { glassBackdropAlpha.value },
-                                    shadowAlpha = { glassShadowAlpha.value },
-                                    // 圆底未出现（未滚动）时图标直接压在页面背景上：
-                                    // 用页面文字色，否则固定黑/白会与封面底色融为一体。
-                                    // 与关闭玻璃分支的扁平图标同色（backIconTint）。
-                                    idleIconTint = backIconTint,
-                                    draggable = true
-                                )
-                            } else {
-                                // 关闭"工具栏液态玻璃"后不再有玻璃圆底/边缘光，退回纯图标；
-                                // 全屏封面页在未滚动（压在封面上）时补一层半透明护底圆，确保任意封面可读。
-                                val showFlatPill = alwaysShowButtonGlass && !barVisible.value
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .then(
-                                            if (showFlatPill) {
-                                                Modifier
-                                                    .clip(CircleShape)
-                                                    .background(Color.Black.copy(alpha = 0.28f))
-                                            } else Modifier
-                                        )
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            onClick = onBack
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = backIcon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = if (showFlatPill) Color.White else (backIconTint ?: MaterialTheme.colorScheme.primary)
-                                    )
-                                }
-                            }
+                            TitleBarBackButton(
+                                onBack, backdrop, { glassBackdropAlpha.value }, barVisible,
+                                alwaysShowButtonGlass, backIconTint,
+                            )
                         }
                     }
 
-                    // 左侧槽位：与右侧「更多」同一行、同一垂直中心，只是靠最左。
-                    // 有返回键时不渲染（返回键已占左端）。
-                    // 不写 fillMaxSize：只占内容宽度，避免盖住中间小标题的命中区。
-                    if (leftBarIcon != null && onBack == null) {
+                    if (leftBarIcon != null && onBack == null && !sharedButtons) {
                         Row(
                             Modifier.padding(start = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1438,8 +1644,9 @@ fun TitleBar(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
+                        val topTabBarActive = LocalSonifyTopTabBarActive.current
                         AnimatedVisibility(
-                            visible = showSmallTitle.value,
+                            visible = showSmallTitle.value && !topTabBarActive,
                             enter = fadeIn(animationSpec = tween(120, easing = EaseOut)) +
                                     expandVertically(
                                         expandFrom = Alignment.Top,
@@ -1461,29 +1668,37 @@ fun TitleBar(
                         }
                     }
 
-                    if (rightBarIcon != null) {
-                        Row(Modifier.fillMaxSize().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-                            // 采样源两种开关状态都下发（见 LocalTitleBarMenuBackdrop）：
-                            // 关闭"工具栏液态玻璃"时顶栏照样把「14dp 模糊 + 0.7 页面色」
-                            // 导出进 barSurfaceBackdrop，「更多」菜单因此采到模糊后的表面。
-                            // LocalTitleBarGlass 仍只在开启时 provide —— 它是
-                            // TitleBarIcon 的玻璃钮开关，放开会让扁平圆钮变成 42dp 玻璃钮。
+                    if (rightBarIcon != null && !sharedButtons) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(end = SonifyHeaderHorizontalPadding),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
                             if (SettingsLibrary.BarBlurEffect) {
                                 CompositionLocalProvider(
                                     LocalTitleBarGlass provides TitleBarGlassContext(
-                                        backdrop = barGlassBackdrop,
+                                        backdrop = backdrop,
                                         backdropAlpha = { glassBackdropAlpha.value },
-                                        shadowAlpha = { glassShadowAlpha.value }
                                     ),
-                                    LocalTitleBarMenuBackdrop provides barGlassBackdrop
+                                    LocalTitleBarMenuBackdrop provides backdrop,
+                                    LocalTitleBackdropContentEpoch provides backdropContentEpoch,
                                 ) {
-                                    rightBarIcon()
+                                    GlasmioToolbarActionGroup(style = GlasmioToolbarActionStyle.Merged) {
+                                        rightBarIcon()
+                                    }
                                 }
                             } else {
                                 CompositionLocalProvider(
-                                    LocalTitleBarMenuBackdrop provides barGlassBackdrop
+                                    LocalTitleBarMenuBackdrop provides backdrop,
+                                    LocalTitleBackdropContentEpoch provides backdropContentEpoch,
                                 ) {
-                                    rightBarIcon()
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(SonifyHeaderActionGap),
+                                    ) {
+                                        rightBarIcon()
+                                    }
                                 }
                             }
                         }

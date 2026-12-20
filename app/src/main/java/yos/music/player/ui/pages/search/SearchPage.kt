@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import yos.music.player.ui.navigation.cirro.LocalNavigationCallerLauncher
+import yos.music.player.ui.navigation.cirro.LocalPageTransitionState
 import yos.music.player.ui.navigation.cirro.navigationCaller
 import yos.music.player.ui.navigation.cirro.rememberNavigationCaller
 import yos.music.player.ui.widgets.mochi.LocalMochiMvLaunchState
@@ -62,6 +63,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -138,10 +140,14 @@ import coil.size.Precision
 import com.cormor.overscroll.core.overScrollVertical
 import yos.music.player.observeBottomChromePageScroll
 import com.cormor.overscroll.core.rememberOverscrollFlingBehavior
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.drawPlainBackdrop
-import com.kyant.backdrop.effects.blur
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
+import io.github.neoruaa.glasmio.glass.render.BackdropEffectScope
+import io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.conditionalLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.drawPlainBackdrop
+import io.github.neoruaa.glasmio.glass.render.effects.blur
 import com.kyant.capsule.ContinuousCapsule
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.coroutines.Dispatchers
@@ -190,10 +196,15 @@ import yos.music.player.ui.theme.withNight
 import yos.music.player.ui.toUI
 import yos.music.player.ui.widgets.basic.AcquireWindowSoftInputAdjustNothing
 import yos.music.player.ui.widgets.basic.AppleSearchField
+import yos.music.player.ui.widgets.basic.AppleSearchFieldIconButton
 import yos.music.player.ui.widgets.basic.DiscoveryMinImageSize
 import yos.music.player.ui.widgets.basic.ImageQuality
 import yos.music.player.ui.widgets.basic.LocalOccludedByFullscreenPlayer
+import yos.music.player.ui.widgets.basic.LocalSonifyActiveContentBackdropVisibility
+import yos.music.player.ui.widgets.basic.LocalSonifyTopTabBarActive
+import yos.music.player.ui.widgets.basic.LocalTitleOverlayHost
 import yos.music.player.ui.widgets.basic.LocalTitlePageColor
+import yos.music.player.ui.widgets.basic.LocalTitlePageGlasmioBackdrop
 import yos.music.player.ui.widgets.basic.SearchCancelButton
 import yos.music.player.ui.widgets.basic.SearchFieldHeight
 import yos.music.player.ui.widgets.basic.SearchFieldRow
@@ -201,9 +212,13 @@ import yos.music.player.ui.widgets.basic.SearchMorphSpec
 import yos.music.player.ui.widgets.basic.SharedCoverStyle
 import yos.music.player.ui.widgets.basic.ShadowImageWithCache
 import yos.music.player.ui.widgets.basic.SongAddToPlaylistButton
+import yos.music.player.ui.widgets.basic.SongNameField
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.widgets.basic.TitleBarIcon
+import yos.music.player.ui.widgets.basic.TitleOverlayHost
+import yos.music.player.ui.widgets.basic.TitleOverlayHostSlot
 import yos.music.player.ui.widgets.basic.calculateAdaptiveImageLayout
+import yos.music.player.ui.widgets.basic.copySongName
 import yos.music.player.ui.widgets.basic.navigationBarsHeight
 import yos.music.player.ui.widgets.basic.preloadRawCover
 import yos.music.player.ui.widgets.basic.rawNavigationBarsBottomDp
@@ -213,7 +228,7 @@ import yos.music.player.ui.widgets.basic.rawStatusBarsTopPx
 import yos.music.player.ui.widgets.basic.rememberRawImeAnimatedBottomPxState
 import yos.music.player.ui.widgets.basic.rememberRawImeTargetBottomPxState
 import yos.music.player.ui.widgets.basic.rememberRawImeTargetVisibleState
-import yos.music.player.ui.widgets.basic.rememberTitleBackdrop
+import yos.music.player.ui.widgets.basic.rememberRegisteredActiveContentBackdrop
 import yos.music.player.ui.widgets.basic.titleBarProgressiveBlur
 import yos.music.player.ui.widgets.liquid.TitleBarFrostedBlurDp
 import yos.music.player.ui.widgets.liquid.frostedBlurScale
@@ -294,6 +309,7 @@ private tailrec fun Context.findActivityWindow(): Window? = when (this) {
 fun SearchPage(
     navController: NavController,
     onOpenSettings: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
     sharedTransitionScope: androidx.compose.animation.SharedTransitionScope? = null,
     animatedVisibilityScope: androidx.compose.animation.AnimatedVisibilityScope? = null,
     visible: Boolean = true,
@@ -342,9 +358,11 @@ fun SearchPage(
     val statusBarsTopDp = rawStatusBarsTopDp()
     val navBarsBottomPx = rawNavigationBarsBottomPx()
     val navBarsBottomDp = rawNavigationBarsBottomDp()
+    val topTabBarActive = LocalSonifyTopTabBarActive.current
+    val resultsPinnedOffsetDp = if (topTabBarActive) 65.dp else 10.dp
     val fieldHeightPx = with(density) { SearchFieldHeight.toPx() }
-    val resultsPinnedTopDp = statusBarsTopDp + 10.dp
-    val resultsPinnedTopPx = statusBarsTopPx + with(density) { 10.dp.toPx() }
+    val resultsPinnedTopDp = statusBarsTopDp + resultsPinnedOffsetDp
+    val resultsPinnedTopPx = statusBarsTopPx + with(density) { resultsPinnedOffsetDp.toPx() }
     val inputDockGapPx = with(density) { 10.dp.toPx() }
     val defaultBrowseTopPx = statusBarsTopPx + with(density) { (54.dp + 37.dp + 60.dp + 5.dp).toPx() }
     var containerHeightPx by remember("SearchPage_containerH") { mutableIntStateOf(0) }
@@ -432,6 +450,8 @@ fun SearchPage(
     }
     val resolvedVisible = visibleState?.value ?: visible
     val effectiveVisible = resolvedVisible && !isScreenOccluded && !isMvCovering
+    val currentEffectiveVisible by rememberUpdatedState(effectiveVisible)
+    val pageTransitionState = LocalPageTransitionState.current
     val mvPressDeformSuppressed = remember(mvLaunchState) {
         { mvLaunchState?.isTransitioning == true }
     }
@@ -494,10 +514,11 @@ fun SearchPage(
         }
     }
 
-    // 离开搜索页组合时若停在贴键盘输入态，安全回落，避免切回时出现悬空无键盘的输入态
+    // 离开搜索页组合时若停在贴键盘输入态，安全回落，避免切回时出现悬空无键盘的输入态；
+    // 仅当前实例处于活跃可见状态时回落，防止隐藏 house 的非活跃实例销毁误伤主页推入的搜索页。
     DisposableEffect(Unit) {
         onDispose {
-            if (SearchObject.displayMode.value == SearchDisplayMode.INPUT) {
+            if (currentEffectiveVisible && SearchObject.displayMode.value == SearchDisplayMode.INPUT) {
                 val fallback = if (SearchObject.lastSearched.value != null && SearchObject.hasCachedResultsForFallback()) {
                     SearchDisplayMode.RESULTS
                 } else {
@@ -511,12 +532,12 @@ fun SearchPage(
         }
     }
 
-    // 浏览态下实时记住滚动位置
+    // 浏览态下实时记住滚动位置（仅活跃实例写入，避免隐藏实例覆盖）
     LaunchedEffect(browseListState) {
         snapshotFlow {
             browseListState.firstVisibleItemIndex to browseListState.firstVisibleItemScrollOffset
         }.collect { (idx, offset) ->
-            if (SearchObject.displayMode.value == SearchDisplayMode.BROWSE) {
+            if (currentEffectiveVisible && SearchObject.displayMode.value == SearchDisplayMode.BROWSE) {
                 SearchObject.browseScrollIndex = idx
                 SearchObject.browseScrollOffset = offset
             }
@@ -525,13 +546,23 @@ fun SearchPage(
 
     // 输入联想：仅在页面可见、输入态且关键词非空时拉取；
     // 从非输入态切入（如结果页再次点搜索框）跳过 250ms 打字防抖立即拉取，输入态内打字保持 250ms 防抖。
+    // 双实例保护：已处于隐藏态的实例监听到全局 searchText 变更时绝不清空活跃实例的 suggestions。
     var lastSuggestMode by remember("SearchPage_lastSuggestMode") { mutableStateOf(displayMode) }
+    var lastSuggestVisible by remember("SearchPage_lastSuggestVisible") { mutableStateOf(effectiveVisible) }
     LaunchedEffect(searchText.value, displayMode, effectiveVisible) {
         val enteredInputWithKeyword = lastSuggestMode != SearchDisplayMode.INPUT &&
             displayMode == SearchDisplayMode.INPUT
         lastSuggestMode = displayMode
+        if (!effectiveVisible) {
+            if (lastSuggestVisible) {
+                lastSuggestVisible = false
+                SearchObject.suggestions.value = emptyList()
+            }
+            return@LaunchedEffect
+        }
+        lastSuggestVisible = true
         val keyword = searchText.value.trim()
-        if (!effectiveVisible || displayMode != SearchDisplayMode.INPUT || keyword.isEmpty()) {
+        if (displayMode != SearchDisplayMode.INPUT || keyword.isEmpty()) {
             SearchObject.suggestions.value = emptyList()
             return@LaunchedEffect
         }
@@ -539,7 +570,10 @@ fun SearchPage(
             delay(250)
         }
         KugouRepository.getSearchSuggest(keyword).onSuccess {
-            if (searchText.value.trim() == keyword && SearchObject.displayMode.value == SearchDisplayMode.INPUT) {
+            if (currentEffectiveVisible &&
+                searchText.value.trim() == keyword &&
+                SearchObject.displayMode.value == SearchDisplayMode.INPUT
+            ) {
                 SearchObject.suggestions.value = it
             }
         }
@@ -586,9 +620,10 @@ fun SearchPage(
     // 切 Tab / 展开全屏播放页 / 打开二级页遮挡时，若停在 INPUT 态立即收敛，避免全局 IME 串页误触；
     // 留在搜索页且空闲片刻后错峰静默预热输入层与结果层（停绘、不拦触控），消除点击搜索框与提交搜索首帧的冷构建毛刺；
     // 离开时延后释放，避免卡片 350ms 展开/打断/并行切换首帧同步拆卸预热层抢帧。
+    var wasEffectiveVisible by remember("SearchPage_wasEffectiveVisible") { mutableStateOf(effectiveVisible) }
     LaunchedEffect(effectiveVisible) {
         if (!effectiveVisible) {
-            if (SearchObject.displayMode.value == SearchDisplayMode.INPUT) {
+            if (wasEffectiveVisible && SearchObject.displayMode.value == SearchDisplayMode.INPUT) {
                 imeSessionArmedState.value = false
                 sessionRefs.imeSeenInInputSession = false
                 sessionRefs.imeFullyOpenedInSession = false
@@ -606,6 +641,7 @@ fun SearchPage(
                 }
                 SearchObject.setDisplayMode(fallback)
             }
+            wasEffectiveVisible = false
             // 等转场完全落定且稳定离开后再释放预热层，杜绝卡片动画第 0 帧拆卸/高频打断反复重建
             snapshotFlow { !yos.music.player.ui.navigation.cirro.CirroTransitionTracker.isCallerTransitioning }
                 .first { it }
@@ -613,6 +649,8 @@ fun SearchPage(
             inputLayerPrewarmed = false
             resultsLayerPrewarmed = false
         } else {
+            wasEffectiveVisible = true
+            pageTransitionState?.awaitNearlySettled()
             snapshotFlow { !yos.music.player.ui.navigation.cirro.CirroTransitionTracker.isCallerTransitioning }
                 .first { it }
             delay(350L)
@@ -708,6 +746,16 @@ fun SearchPage(
 
     // 三态切换主编排：收缩形变、三层透明度与非 INPUT 态的搜索框纵坐标（与 INPUT 态驱动彻底解耦）
     LaunchedEffect(displayMode) {
+        if (!currentEffectiveVisible) {
+            morph.snapTo(if (displayMode == SearchDisplayMode.BROWSE) 0f else 1f)
+            browseAlpha.snapTo(if (displayMode == SearchDisplayMode.BROWSE) 1f else 0f)
+            inputAlpha.snapTo(if (displayMode == SearchDisplayMode.INPUT) 1f else 0f)
+            resultsAlpha.snapTo(if (displayMode == SearchDisplayMode.RESULTS) 1f else 0f)
+            barY.snapTo(if (displayMode == SearchDisplayMode.BROWSE) browseFieldTopPx else resultsPinnedTopPx)
+            fieldInlineInBrowse = displayMode == SearchDisplayMode.BROWSE
+            resultsBarSettled = displayMode == SearchDisplayMode.RESULTS
+            return@LaunchedEffect
+        }
         if (displayMode != SearchDisplayMode.RESULTS) {
             resultsBarSettled = false
         }
@@ -1202,7 +1250,7 @@ fun SearchPage(
             if (SettingsLibrary.isSearchClickPlaySingle()) {
                 MediaController.playSingleInQueue(target)
             } else {
-                MediaController.prepare(target, list)
+                MediaController.prepare(target, list, queueTitle = "搜索结果")
             }
         }
     }
@@ -1217,14 +1265,16 @@ fun SearchPage(
             if (SettingsLibrary.isSearchClickPlaySingle()) {
                 MediaController.playSingleInQueue(target)
             } else {
-                MediaController.prepare(target, list)
+                MediaController.prepare(target, list, queueTitle = "搜索结果")
             }
         }
     }
 
     val pageGradient = LocalPageGradient.current
-    val fallbackPageColor = LocalTitlePageColor.current ?: (Color.White withNight Color.Black)
-    val currentEffectiveVisible by rememberUpdatedState(effectiveVisible)
+    val fallbackPageColor = LocalTitlePageColor.current ?: MaterialTheme.colorScheme.background
+    // 默认 DefaultOnDraw + reuseContent = true：结果列表单遍录制直绘上屏，省掉滚动双遍绘制。
+    val resultsBackdrop = rememberLayerBackdrop()
+    val resultsOverlayHost = remember { TitleOverlayHost() }
 
     // 单一可迁移搜索栏：在浏览列表内与浮层定位（贴键盘 / 吸顶）之间迁移时保持同一组合节点，
     // 确保焦点、光标与输入法会话零中断、零闪烁。
@@ -1267,6 +1317,23 @@ fun SearchPage(
                         },
                         onFocusChanged = { focused ->
                             sessionRefs.searchFieldFocused = focused
+                        },
+                        trailingActionVisible = searchText.value.isEmpty(),
+                        trailingAction = {
+                            AppleSearchFieldIconButton(
+                                painter = painterResource(id = R.drawable.ic_song_recognition_mic),
+                                contentDescription = stringResource(id = R.string.song_recognition_title),
+                                fraction = morphFractionProvider,
+                                enabled = currentEffectiveVisible && searchText.value.isEmpty(),
+                                onClick = {
+                                    if (!currentEffectiveVisible) return@AppleSearchFieldIconButton
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
+                                    NavGuard.run {
+                                        navController.toUI(UI.SongRecognition)
+                                    }
+                                }
+                            )
                         }
                     )
                 },
@@ -1320,6 +1387,13 @@ fun SearchPage(
     val browseAlphaProvider = remember { { browseAlpha.value } }
     val inputAlphaProvider = remember { { inputAlpha.value } }
     val resultsAlphaProvider = remember { { resultsAlpha.value } }
+    // 三态共用同一个导航条目。淡入淡出时由外层 navBackdrop 采样实际合成画面。
+    val browseBackdropVisible = remember {
+        {
+            SearchObject.displayMode.value == SearchDisplayMode.BROWSE &&
+                browseAlpha.value == 1f && inputAlpha.value <= 0.005f && resultsAlpha.value <= 0.005f
+        }
+    }
     val barYProvider = remember { { barY.value } }
     val openZoneHandler: (KugouIpZone) -> Unit = { zone ->
         if (SearchObject.displayMode.value == SearchDisplayMode.BROWSE) {
@@ -1349,19 +1423,22 @@ fun SearchPage(
             }
     ) {
         // ---------- Layer 0: 浏览态（独立重组作用域，隔离输入态/键盘状态变化对专区列表的波及） ----------
-        SearchBrowseLayer(
-            isBrowseActive = displayMode == SearchDisplayMode.BROWSE,
-            fieldInlineInBrowse = fieldInlineInBrowse,
-            browseAlphaProvider = browseAlphaProvider,
-            browseListState = browseListState,
-            fieldHeightPx = fieldHeightPx,
-            rootCoordsProvider = { sessionRefs.rootCoords },
-            onBrowseFieldTopChanged = { browseFieldTopPx = it },
-            onOpenSettings = openSettings,
-            onOpenZone = openZoneHandler,
-            onRetryZones = { loadIpZones(force = true) },
-            searchFieldSlot = searchFieldSlot
-        )
+        CompositionLocalProvider(LocalSonifyActiveContentBackdropVisibility provides browseBackdropVisible) {
+            SearchBrowseLayer(
+                isBrowseActive = displayMode == SearchDisplayMode.BROWSE,
+                fieldInlineInBrowse = fieldInlineInBrowse,
+                browseAlphaProvider = browseAlphaProvider,
+                browseListState = browseListState,
+                fieldHeightPx = fieldHeightPx,
+                rootCoordsProvider = { sessionRefs.rootCoords },
+                onBrowseFieldTopChanged = { browseFieldTopPx = it },
+                onBack = onBack,
+                onOpenSettings = openSettings,
+                onOpenZone = openZoneHandler,
+                onRetryZones = { loadIpZones(force = true) },
+                searchFieldSlot = searchFieldSlot
+            )
+        }
 
         // ---------- Layer 1: 输入态（独立重组作用域 + 空闲预热常驻停绘 + 热搜虚拟化 + 渐变缓存） ----------
         if (showInputLayer) {
@@ -1399,6 +1476,8 @@ fun SearchPage(
                 navBarsBottomDp = navBarsBottomDp,
                 pageGradient = pageGradient,
                 fallbackPageColor = fallbackPageColor,
+                resultsBackdrop = resultsBackdrop,
+                resultsOverlayHost = resultsOverlayHost,
                 busyState = busy,
                 mvPressDeformSuppressed = mvPressDeformSuppressed,
                 sharedTransitionScope = sharedTransitionScope,
@@ -1456,6 +1535,19 @@ fun SearchPage(
                 searchFieldSlot()
             }
         }
+
+        // ---------- Layer 4: 结果页弹层宿主（位于录制源 LazyColumn 外、悬浮搜索栏上，防自引用并保证玻璃实时采样） ----------
+        if (showResultsLayer) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(4f)
+            ) {
+                GlasmioBackdropProvider(resultsBackdrop) {
+                    TitleOverlayHostSlot(resultsOverlayHost)
+                }
+            }
+        }
     }
 }
 
@@ -1468,6 +1560,7 @@ private fun SearchBrowseLayer(
     fieldHeightPx: Float,
     rootCoordsProvider: () -> LayoutCoordinates?,
     onBrowseFieldTopChanged: (Float) -> Unit,
+    onBack: (() -> Unit)?,
     onOpenSettings: () -> Unit,
     onOpenZone: (KugouIpZone) -> Unit,
     onRetryZones: () -> Unit,
@@ -1512,17 +1605,28 @@ private fun SearchBrowseLayer(
     ) {
         Title(
             title = stringResource(id = R.string.page_search_title),
+            onBack = onBack?.takeIf { isBrowseActive }?.let { backAction ->
+                {
+                    if (SearchObject.displayMode.value == SearchDisplayMode.BROWSE) {
+                        backAction()
+                    }
+                }
+            },
             topRightIcon = null,
             onTopRightIcon = null,
             rightBarIcon = {
+                if (isBrowseActive) {
                 TitleBarIcon(
                     icon = Icons.Filled.MoreVert,
                     onBack = {
                         if (SearchObject.displayMode.value == SearchDisplayMode.BROWSE) {
                             onOpenSettings()
                         }
-                    }
+                    },
+                    actionKey = "more",
+                    visualKey = Icons.Filled.MoreVert.name,
                 )
+                }
             },
             extraTopPadding = 37.dp,
             listState = browseListState,
@@ -1749,7 +1853,7 @@ private fun SearchInputLayer(
                 .overScrollVertical(),
             flingBehavior = rememberOverscrollFlingBehavior { inputListState },
             contentPadding = PaddingValues(
-                top = statusBarsTopDp + 8.dp,
+                top = statusBarsTopDp + if (LocalSonifyTopTabBarActive.current) 65.dp else 8.dp,
                 bottom = inputBottomClearanceDp
             )
         ) {
@@ -1933,6 +2037,8 @@ private fun SearchResultsLayer(
     navBarsBottomDp: Dp,
     pageGradient: PageGradient?,
     fallbackPageColor: Color,
+    resultsBackdrop: LayerBackdrop,
+    resultsOverlayHost: TitleOverlayHost,
     busyState: State<Boolean>,
     mvPressDeformSuppressed: () -> Boolean,
     sharedTransitionScope: androidx.compose.animation.SharedTransitionScope?,
@@ -1954,30 +2060,46 @@ private fun SearchResultsLayer(
     var pinnedHeaderHeightPx by remember("SearchResultsLayer_pinnedHeaderH") {
         mutableIntStateOf((resultsPinnedTopPx + fieldHeightPx + with(density) { 54.dp.toPx() }).roundToInt())
     }
-    val resultsBackdrop = rememberTitleBackdrop(blit = true, gradient = pageGradient)
     val resultsScrolled by remember(resultsListState) {
         derivedStateOf {
             resultsListState.firstVisibleItemIndex > 0 ||
                 resultsListState.firstVisibleItemScrollOffset > 0
         }
     }
-    val resultsBackdropEnabled = remember(resultsListState, resultsAlphaProvider) {
-        {
-            resultsAlphaProvider() > 0.005f && (
-                resultsListState.firstVisibleItemIndex > 0 ||
-                    resultsListState.firstVisibleItemScrollOffset > 0
-                )
+    val hasRecordedBackdrop = remember(resultsBackdrop) { mutableStateOf(false) }
+    // 结果列表首帧录制完成且完全显示后，再接管底部玻璃的采样。
+    val registeredCleanBackdrop = rememberRegisteredActiveContentBackdrop(resultsBackdrop) {
+        SearchObject.displayMode.value == SearchDisplayMode.RESULTS &&
+            resultsAlphaProvider() == 1f && hasRecordedBackdrop.value
+    }
+    val resultsBackdropCaptureEnabled by remember(
+        resultsListState,
+        resultsAlphaProvider,
+        hasRecordedBackdrop,
+        resultsOverlayHost,
+        registeredCleanBackdrop,
+    ) {
+        derivedStateOf {
+            val hasOverlay = resultsOverlayHost.slots.isNotEmpty()
+            val frozenForCallerTransition =
+                !hasOverlay &&
+                    yos.music.player.ui.navigation.cirro.CirroTransitionTracker.isCallerTransitioning &&
+                    hasRecordedBackdrop.value &&
+                    !resultsListState.isScrollInProgress
+            !frozenForCallerTransition &&
+                resultsAlphaProvider() > 0.005f && (
+                    registeredCleanBackdrop || hasOverlay ||
+                        resultsListState.firstVisibleItemIndex > 0 ||
+                        resultsListState.firstVisibleItemScrollOffset > 0
+                    )
         }
     }
-    val backdropExtraPx = with(density) { 48.dp.toPx() }
-    val resultsBackdropClipRect = remember(backdropExtraPx) {
-        { scope: androidx.compose.ui.graphics.drawscope.DrawScope ->
-            Rect(
-                0f,
-                0f,
-                scope.size.width,
-                (pinnedHeaderHeightPx + backdropExtraPx).coerceAtMost(scope.size.height)
-            )
+    val resultsBackdropMaxCaptureHeight by remember(
+        resultsOverlayHost, pinnedHeaderHeightPx, density, registeredCleanBackdrop
+    ) {
+        derivedStateOf {
+            if (registeredCleanBackdrop || resultsOverlayHost.needsFullBackdrop) Dp.Unspecified
+            else with(density) { pinnedHeaderHeightPx.toDp() + 48.dp }
         }
     }
 
@@ -2035,6 +2157,10 @@ private fun SearchResultsLayer(
     val albumRows = remember(albumItems, gridColumns) { albumItems.chunked(gridColumns) }
     val playlistRows = remember(playlistItems, gridColumns) { playlistItems.chunked(gridColumns) }
 
+    CompositionLocalProvider(
+        LocalTitlePageGlasmioBackdrop provides resultsBackdrop,
+        LocalTitleOverlayHost provides resultsOverlayHost,
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -2085,11 +2211,27 @@ private fun SearchResultsLayer(
             userScrollEnabled = isResultsActive,
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(
-                    resultsBackdrop,
-                    enabled = resultsBackdropEnabled,
-                    clipRect = { resultsBackdropClipRect(this) }
+                .drawWithContent {
+                    drawContent()
+                    if (resultsBackdropCaptureEnabled) {
+                        hasRecordedBackdrop.value = true
+                    }
+                }
+                .conditionalLayerBackdrop(
+                    backdrop = resultsBackdrop,
+                    captureEnabled = resultsBackdropCaptureEnabled,
+                    maxCaptureHeight = resultsBackdropMaxCaptureHeight,
+                    reuseContent = true,
                 )
+                .trackBackdropPosition(resultsBackdrop)
+                .drawBehind {
+                    val active = pageGradient?.current()
+                    if (active != null) {
+                        drawRect(brush = active.brush)
+                    } else {
+                        drawRect(color = fallbackPageColor)
+                    }
+                }
                 .overScrollVertical()
                 .observeBottomChromePageScroll(resultsListState),
             flingBehavior = rememberOverscrollFlingBehavior { resultsListState },
@@ -2399,6 +2541,7 @@ private fun SearchResultsLayer(
             }
         }
     }
+    }
 }
 
 /** 热搜榜单行：1–3 名序号用主题色，直接作为 LazyColumn 独立项以支持可视区虚拟化。 */
@@ -2469,14 +2612,26 @@ private fun ResultsHeaderBackdrop(
                         tintColor = pageSurfaceColor,
                         tintMaxAlpha = 0.92f,
                         tintFadeStartFraction = 0.35f,
-                        tintCurveExponent = 1.15f
+                        tintCurveExponent = 1.15f,
                     )
                 } else {
+                    val rectShape = remember { { RectangleShape } }
+                    val frostedScale = frostedBlurScale
+                    val frostedEffects: BackdropEffectScope.() -> Unit = remember(frostedScale) {
+                        {
+                            val radiusPx = TitleBarFrostedBlurDp.toPx() * frostedScale
+                            if (radiusPx > 0.01f) blur(radiusPx)
+                        }
+                    }
+                    val frostedSurface: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit =
+                        remember(pageSurfaceColor) {
+                            { drawRect(pageSurfaceColor.copy(alpha = 0.82f)) }
+                        }
                     Modifier.drawPlainBackdrop(
                         backdrop = resultsBackdrop,
-                        shape = { RectangleShape },
-                        effects = { blur(TitleBarFrostedBlurDp.toPx() * frostedBlurScale) },
-                        onDrawSurface = { drawRect(pageSurfaceColor.copy(alpha = 0.82f)) }
+                        shape = rectShape,
+                        effects = frostedEffects,
+                        onDrawSurface = frostedSurface,
                     )
                 }
             )
@@ -2534,7 +2689,13 @@ private val ZONE_FALLBACK_PALETTES = listOf(
 )
 
 internal val ZoneCardCornerRadius = 18.dp
-internal val ZoneCardShape = ContinuousRoundedRectangle(ZoneCardCornerRadius)
+private object ZoneCardShapes {
+    val shape: androidx.compose.ui.graphics.Shape by lazy(LazyThreadSafetyMode.NONE) {
+        ContinuousRoundedRectangle(ZoneCardCornerRadius)
+    }
+}
+internal val ZoneCardShape: androidx.compose.ui.graphics.Shape
+    get() = ZoneCardShapes.shape
 
 private fun zoneFallbackColor(zoneId: Long): Color {
     val index = ((zoneId % ZONE_FALLBACK_PALETTES.size) + ZONE_FALLBACK_PALETTES.size) % ZONE_FALLBACK_PALETTES.size
@@ -2624,19 +2785,20 @@ internal fun IpZoneCardArtwork(
                     .align(Alignment.CenterEnd)
             )
         }
+        val leftGradient = remember(tintColor) {
+            Brush.horizontalGradient(
+                0.00f to tintColor,
+                0.32f to tintColor,
+                0.48f to tintColor.copy(alpha = 0.82f),
+                0.66f to tintColor.copy(alpha = 0.34f),
+                0.84f to Color.Transparent,
+                1.00f to Color.Transparent
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0.00f to tintColor,
-                        0.32f to tintColor,
-                        0.48f to tintColor.copy(alpha = 0.82f),
-                        0.66f to tintColor.copy(alpha = 0.34f),
-                        0.84f to Color.Transparent,
-                        1.00f to Color.Transparent
-                    )
-                )
+                .background(leftGradient)
         )
         Text(
             text = displayName,
@@ -2858,6 +3020,7 @@ private fun TopResultCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp)
+                    .copySongName(song.name, SongNameField.Title, onClick, sourceKey = display.mediaId),
             )
             Text(
                 text = song.author,
@@ -2867,6 +3030,7 @@ private fun TopResultCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp)
+                    .copySongName(song.author, SongNameField.Artist, onClick, sourceKey = display.mediaId),
             )
         }
         SongAddToPlaylistButton(music = display, onPlay = onClick)
@@ -2937,6 +3101,8 @@ internal fun SearchMediaGridCard(
         modifier
             .clip(RoundedCornerShape(7.dp))
             .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
                 onClick = {
                     if (callerLauncher != null) {
                         callerLauncher.openFromCaller(caller, sharedCoverKey) { onClick() }
@@ -3451,9 +3617,9 @@ private fun MvResultCard(
     val defaultCardBg = MaterialTheme.colorScheme.onSecondary
     val cardBg = activeGradient?.cardSurface ?: defaultCardBg
     // 开启封面取色背景时使用同色相 HCT 派生的次级文字色（呈柔和染色质感，而非中性灰）；
-    // 未开启时卡片为纯白/深灰，回退常规次级文字色。
+    // 未开启封面取色时走 onSurfaceVariant（开启界面莫奈染色时同样呈现同色相 MD3 次级文字）。
     val subtitleColor = activeGradient?.cardSecondaryText
-        ?: MaterialTheme.colorScheme.onSurface.copy(alpha = 0.52f)
+        ?: MaterialTheme.colorScheme.onSurfaceVariant
     val thumbPlaceholder = if (isDark) Color(0xFF262629) else Color(0xFF1C1C1E)
     val interactionSource = remember { MutableInteractionSource() }
 

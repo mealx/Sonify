@@ -1,6 +1,7 @@
 package yos.music.player.ui.pages.library
 
 import android.graphics.Bitmap
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -30,16 +31,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import yos.music.player.ui.widgets.basic.recordTitleTopBand
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -56,9 +62,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -78,7 +88,9 @@ import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
-import com.kyant.backdrop.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
+import io.github.neoruaa.glasmio.glass.render.backdrops.conditionalLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -110,21 +122,23 @@ import yos.music.player.ui.navigation.resolveDetailStatusBarDarkIcons
 import yos.music.player.ui.pages.library.artists.artistBackdropReady
 import yos.music.player.ui.pages.library.artists.bakeHeroReflection
 import yos.music.player.ui.pages.library.artists.computeArtistHeroStretchTransform
+import yos.music.player.ui.pages.library.artists.createHeroReflectionRenderEffect
+import yos.music.player.ui.pages.library.artists.drawHeroPhotoAndReflection
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.widgets.basic.ImageQuality
-import yos.music.player.ui.widgets.basic.LocalTitleBarAccentTint
 import yos.music.player.ui.widgets.basic.LocalTitleOverlayHost
-import yos.music.player.ui.widgets.basic.LocalTitlePageBackdrop
 import yos.music.player.ui.widgets.basic.LocalTitlePageColor
+import yos.music.player.ui.widgets.basic.LocalTitlePageGlasmioBackdrop
 import yos.music.player.ui.widgets.basic.TitleBar
 import yos.music.player.ui.widgets.basic.TitleOverlayHost
 import yos.music.player.ui.widgets.basic.TitleOverlayHostSlot
 import yos.music.player.ui.widgets.basic.coverCacheKey
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import yos.music.player.ui.widgets.basic.hiresCoverUrl
-import yos.music.player.ui.widgets.basic.rememberTitleBackdrop
 import yos.music.player.ui.widgets.mochi.MochiRefreshIndicator
 import yos.music.player.ui.widgets.mochi.MochiRefreshState
 import yos.music.player.ui.widgets.mochi.mochiRefreshHold
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -229,22 +243,15 @@ internal fun FullScreenDetailScaffold(
         animationSpec = if (hasAnimatedBefore.value) tween(550) else tween(0),
         label = "detailFullScreenBg",
     )
-    val contentColorState = animateColorAsState(
-        targetValue = if (useTrackGradient) {
-            if (isAppDark) Color.White else Color(0xFF161616)
-        } else {
-            effectiveColors.contentColor
-        },
-        animationSpec = if (hasAnimatedBefore.value) tween(550) else tween(0),
-        label = "detailFullScreenContent",
-    )
-    val contentColor = contentColorState.value
+    val contentColor = if (useTrackGradient) {
+        if (isAppDark) Color.White else Color(0xFF161616)
+    } else {
+        effectiveColors.contentColor
+    }
     val placeholderBg = remember(isAppDark) {
         if (isAppDark) Color(0xFF141416) else Color(0xFFF5F5F7)
     }
 
-    // 供「喜爱」Tab 开启封面取色渐变时读取平滑溶入色
-    val activeTrackGradient = if (useTrackGradient) pageGradient?.current() else null
     val scrimTargetColorState = remember(useTrackGradient, pageGradient, themeBackground) {
         derivedStateOf {
             if (useTrackGradient) {
@@ -257,7 +264,8 @@ internal fun FullScreenDetailScaffold(
 
     val pageTransition = LocalPageTransitionState.current
 
-    // 单次软件位图解码：仅用于 Hero 倒影烘焙；错开 375ms 展开弹簧避免动画中途 CPU 抢帧
+    // 单次软件位图解码：仅用于 Hero 倒影烘焙；API 33+ 有实时硬件渐进模糊层顶住首帧，
+    // 故继续错开 375ms 展开弹簧避免动画中途 CPU 抢帧；API < 33 直接后台解码以免横屏久等。
     val heroBitmap = remember(coverCacheKeyStr) { mutableStateOf<Bitmap?>(null) }
     val heroRevealed = remember(coverCacheKeyStr) {
         mutableStateOf(effectiveColors.hasCoverSeed || noUsableCover)
@@ -267,7 +275,9 @@ internal fun FullScreenDetailScaffold(
             if (noUsableCover) heroRevealed.value = true
             return@LaunchedEffect
         }
-        pageTransition?.awaitNearlySettled()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pageTransition?.awaitNearlySettled()
+        }
         val bitmap = runCatching {
             context.imageLoader.execute(
                 ImageRequest.Builder(context)
@@ -287,10 +297,9 @@ internal fun FullScreenDetailScaffold(
         heroRevealed.value = true
     }
 
-    val titleBackdrop = rememberTitleBackdrop(
-        pageColorOverride = if (useTrackGradient) themeBackground else effectiveColors.bgColor,
-        gradient = if (useTrackGradient) pageGradient else null,
-    )
+    // 使用默认 DefaultOnDraw + reuseContent = true：将整页底色 DetailPageBackdropFill 放入录制子树内，
+    // 让专辑/歌单详情页滚动时单遍录制直绘上屏，省去 2x 整页重绘开销。
+    val titleBackdrop = rememberLayerBackdrop()
     val overlayHost = remember { TitleOverlayHost() }
     val secondaryTextSource = rememberBackdropSecondaryTextSource(
         metaProvider = { effectiveColors.secondaryMetaStyle() },
@@ -300,10 +309,9 @@ internal fun FullScreenDetailScaffold(
     CompositionLocalProvider(
         LocalContentColor provides contentColor,
         // 提供稳定的目标底色，避免 550ms 底色渐变动画每帧穿透 CompositionLocal 引发整页重组；
-        // TitleBar 顶栏背景仅在滚过 55% Hero 后才出现，rememberTitleBackdrop 已通过绘制期 State 跟随过渡。
+        // TitleBar 顶栏背景仅在滚过 55% Hero 后才出现，rememberGlasmioTitleBackdrop 已通过绘制期 State 跟随过渡。
         LocalTitlePageColor provides if (useTrackGradient) themeBackground else effectiveColors.bgColor,
-        LocalTitlePageBackdrop provides titleBackdrop,
-        LocalTitleBarAccentTint provides if (useTrackGradient) null else effectiveColors.topBarAccentTint,
+        LocalTitlePageGlasmioBackdrop provides titleBackdrop,
         LocalTitleOverlayHost provides overlayHost,
         LocalBackdropSecondaryText provides if (useTrackGradient) null else secondaryTextSource,
     ) {
@@ -375,7 +383,8 @@ internal fun FullScreenDetailScaffold(
                 }
             )
 
-            // 首帧同步命中卡片已有内存缓存键：确保卡片展开的前 30% 淡入阶段零闪烁直接出图
+            // 首帧同步命中卡片已有内存缓存键：确保卡片展开的前 30% 淡入阶段零闪烁直接出图，
+            // 并供 API 33+ 首帧硬件渐进模糊层零复制、零解码直接复用显存位图。
             val hasCachedHiresHero = remember(coverCacheKeyStr) {
                 val memCache = context.imageLoader.memoryCache
                 coverCacheKeyStr != null && (
@@ -383,17 +392,64 @@ internal fun FullScreenDetailScaffold(
                         memCache?.get(MemoryCache.Key("detail-hero:$coverCacheKeyStr")) != null
                     )
             }
+            val initialCachedCoverBitmap: Bitmap? = remember(coverModel, resolvedCoverModel, coverCacheKeyStr) {
+                val memCache = context.imageLoader.memoryCache ?: return@remember null
+                listOfNotNull(
+                    coverCacheKeyStr?.let { "detail-hero-hw:$it" },
+                    coverCacheKeyStr?.let { "detail-hero:$it" },
+                    coverCacheKey(resolvedCoverModel, ImageQuality.RAW),
+                    coverCacheKey(resolvedCoverModel, ImageQuality.HIGH),
+                    coverCacheKey(coverModel, ImageQuality.HIGH),
+                    coverCacheKey(resolvedCoverModel, ImageQuality.LOW),
+                    coverCacheKey(coverModel, ImageQuality.LOW),
+                ).firstNotNullOfOrNull { key ->
+                    memCache[MemoryCache.Key(key)]?.bitmap?.takeIf { !it.isRecycled }
+                }
+            }
+            val liveFallbackBitmap = remember(coverCacheKeyStr) { mutableStateOf<Bitmap?>(null) }
+            LaunchedEffect(coverModel, resolvedCoverModel, coverCacheKeyStr, noUsableCover, bakedHero, initialCachedCoverBitmap) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@LaunchedEffect
+                if (noUsableCover || bakedHero != null || initialCachedCoverBitmap != null || liveFallbackBitmap.value != null) {
+                    return@LaunchedEffect
+                }
+                val requestData = coverModel ?: resolvedCoverModel
+                val bmp = runCatching {
+                    context.imageLoader.execute(
+                        ImageRequest.Builder(context)
+                            .data(requestData)
+                            .allowHardware(true)
+                            .size(1024)
+                            .apply {
+                                coverCacheKeyStr?.let { diskCacheKey(it) }
+                            }
+                            .build()
+                    ).drawable?.toBitmap()
+                }.getOrNull()
+                if (bmp != null && !bmp.isRecycled) {
+                    liveFallbackBitmap.value = bmp
+                }
+            }
+            val liveHeroBitmap: Bitmap? = heroBitmap.value?.takeIf { !it.isRecycled }
+                ?: liveFallbackBitmap.value?.takeIf { !it.isRecycled }
+                ?: initialCachedCoverBitmap?.takeIf { !it.isRecycled }
+            val useLiveHeroBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !noUsableCover &&
+                bakedHero == null &&
+                liveHeroBitmap != null
             val placeholderCacheKey = remember(coverModel, resolvedCoverModel, coverCacheKeyStr) {
                 val memCache = context.imageLoader.memoryCache
                 listOfNotNull(
                     coverCacheKeyStr?.let { "detail-hero-hw:$it" },
                     coverCacheKeyStr?.let { "detail-hero:$it" },
                     coverCacheKey(resolvedCoverModel, ImageQuality.RAW),
+                    coverCacheKey(resolvedCoverModel, ImageQuality.HIGH),
                     coverCacheKey(coverModel, ImageQuality.HIGH),
+                    coverCacheKey(resolvedCoverModel, ImageQuality.LOW),
                     coverCacheKey(coverModel, ImageQuality.LOW),
                 ).firstOrNull { key ->
                     memCache?.get(MemoryCache.Key(key)) != null
-                } ?: coverCacheKey(coverModel, ImageQuality.HIGH)
+                } ?: coverCacheKey(resolvedCoverModel, ImageQuality.HIGH)
+                    ?: coverCacheKey(coverModel, ImageQuality.HIGH)
             }
 
             LaunchedEffect(coverCacheKeyStr, extendSides, bakeW, bakePhotoH, bakeBandH, heroBitmap.value, pageTransition) {
@@ -403,11 +459,14 @@ internal fun FullScreenDetailScaffold(
                     bakedHero = it
                     return@LaunchedEffect
                 }
-                // 错开 375ms 展开弹簧，避免磁盘读图与 AGSL 倒影烘焙在动画中途抢帧
-                pageTransition?.awaitNearlySettled()
+                // 磁盘缓存走纯 IO 线程，不碰 GPU；不等展开弹簧即可先行载入，避免冷启重访仍卡 375ms
                 withContext(Dispatchers.IO) { HeroBakeCache.load(context, cacheKey) }?.let {
                     bakedHero = it
                     return@LaunchedEffect
+                }
+                // 仅 API 33+（已有首帧硬件渐进模糊层顶住）才将重型 HardwareRenderer 回读烘焙错开 375ms 展开弹簧
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pageTransition?.awaitNearlySettled()
                 }
                 val src = heroBitmap.value ?: return@LaunchedEffect
                 val bakedBitmap = CollectionHeroBakeGate.withLock {
@@ -440,7 +499,7 @@ internal fun FullScreenDetailScaffold(
                 }
                 HeroBakeCache.put(context, cacheKey, bakedBitmap)
                 val img = bakedBitmap.asImageBitmap()
-                if (bakedHero == null) {
+                if (bakedHero == null && !listState.isScrollInProgress) {
                     bakedHero = img
                 } else {
                     pendingHeroBake = img
@@ -449,19 +508,22 @@ internal fun FullScreenDetailScaffold(
 
             LaunchedEffect(pendingHeroBake) {
                 if (pendingHeroBake == null) return@LaunchedEffect
-                snapshotFlow { detailHeroOffsetInViewport(listState) to listState.isScrollInProgress }
-                    .first { (o, scrolling) -> o != null && !scrolling }
+                snapshotFlow { !listState.isScrollInProgress && detailHeroOffsetInViewport(listState) != null }
+                    .first { it }
                 bakedHero = pendingHeroBake ?: return@LaunchedEffect
                 pendingHeroBake = null
             }
 
-            val backdropReady = effectiveColors.hasCoverSeed || artistBackdropReady(
-                immersiveBackdrop = true,
-                avatarAbsent = noUsableCover,
-                contentResolved = heroRevealed.value,
-                bakeSettled = bakedHero != null || pendingHeroBake != null ||
-                    backdropBakeSettled || heroDecodeFailed.value,
-            )
+            val backdropReady = effectiveColors.hasCoverSeed ||
+                bakedHero != null ||
+                useLiveHeroBlur ||
+                artistBackdropReady(
+                    immersiveBackdrop = true,
+                    avatarAbsent = noUsableCover,
+                    contentResolved = heroRevealed.value,
+                    bakeSettled = bakedHero != null || pendingHeroBake != null ||
+                        backdropBakeSettled || heroDecodeFailed.value,
+                )
             val backdropAlphaState = animateFloatAsState(
                 targetValue = if (backdropReady) 1f else 0f,
                 animationSpec = if (backdropReady) tween(360) else tween(0),
@@ -486,12 +548,20 @@ internal fun FullScreenDetailScaffold(
             }
 
             // 滚动门限：
+            // - heroScrolledOut：首帧 LazyColumn 尚未测量（visibleItemsInfo 为空）时按 firstVisibleItemIndex 判定，
+            //   避免首帧误判为已滚出而跳过挂载 Hero，导致 titleBackdrop 录成纯色空墙并锁死整个转场期的玻璃效果。
             // - barBackgroundVisible：封面滚过 55% 时渐入顶栏渐进模糊背板
             // - showSmallTitle：封面底部滚过顶栏时浮现居中折叠小标题
             val heroScrolledOut = remember(listState, heroHeightPx) {
                 derivedStateOf {
-                    val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == DetailHeroItemKey }
-                    info == null || info.offset + heroHeightPx <= 0f
+                    val visible = listState.layoutInfo.visibleItemsInfo
+                    val heroInfo = visible.firstOrNull()?.takeIf { it.key == DetailHeroItemKey }
+                    isDetailHeroScrolledOut(
+                        visibleItemsEmpty = visible.isEmpty(),
+                        heroItemOffset = heroInfo?.offset,
+                        heroHeightPx = heroHeightPx,
+                        firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                    )
                 }
             }
             val barBackgroundVisible = remember(listState, heroHeightPx) {
@@ -552,56 +622,123 @@ internal fun FullScreenDetailScaffold(
                 darkIcons = statusBarDarkIcons,
             )
 
-            // 整页底色层（叶子绘制期读取动画色与透明度，避免 360~550ms 过渡期触发整页重组）
-            DetailPageBackdropFill(
-                useTrackGradient = useTrackGradient,
-                pageGradient = pageGradient,
-                themeBackground = themeBackground,
-                bgColorState = bgColorState,
-                placeholderBg = placeholderBg,
-                alphaState = backdropAlphaState,
-            )
-
             val heroOverscrollY = remember { mutableFloatStateOf(0f) }
-            val topBarBackdropBandPx = yos.music.player.ui.widgets.basic.rawStatusBarsTopPx() +
-                with(density) { 140.dp.toPx() }
-            val titleBackdropEnabled = remember(pageTransition, titleBackdrop, overlayHost) {
-                {
-                    overlayHost.needsFullBackdrop ||
-                        pageTransition?.isTransitioning?.value != true ||
-                        titleBackdrop.contentVersion == 0
+            val heroScrollAlpha = rememberDetailHeroScrollAlpha(
+                listState = listState,
+                overscrollYState = heroOverscrollY,
+                heroHeightPx = heroHeightPx,
+                bandHeightPx = bandHeightPx,
+            )
+            val statusBarTopPx = yos.music.player.ui.widgets.basic.rawStatusBarsTopPx()
+            val topBandCaptureHeight = remember(statusBarTopPx, density) {
+                with(density) { statusBarTopPx.toDp() + 140.dp }
+            }
+            var asyncHeroLoaded by remember(coverCacheKeyStr) { mutableStateOf(false) }
+            val heroBackdropSync = remember(titleBackdrop) {
+                object {
+                    var initialized = false
+                    var lastNoUsableCover = false
+                    var lastBakedHero: ImageBitmap? = null
+                    var lastLiveBitmap: Bitmap? = null
+                    var lastAsyncLoaded = false
+                    var lastExtendSides = false
                 }
             }
-            val titleBackdropClipRect = remember<androidx.compose.ui.graphics.drawscope.DrawScope.() -> Rect?>(
-                topBarBackdropBandPx,
-                overlayHost,
-            ) {
-                {
-                    // 有展开中的下拉菜单（顶栏更多菜单 / 歌曲行操作菜单）时放开顶部裁剪，
-                    // 录制整屏供菜单面板采样，否则顶栏 140dp 以下区域为空白透明。
-                    if (overlayHost.needsFullBackdrop) {
-                        null
-                    } else {
-                        Rect(
-                            0f,
-                            0f,
-                            size.width,
-                            topBarBackdropBandPx.coerceAtMost(size.height),
-                        )
+            val recordedContentVersion = remember(titleBackdrop) { mutableIntStateOf(0) }
+            val minContentVersionForHero = remember(titleBackdrop) { mutableIntStateOf(1) }
+            SideEffect {
+                if (!heroBackdropSync.initialized) {
+                    heroBackdropSync.initialized = true
+                    heroBackdropSync.lastNoUsableCover = noUsableCover
+                    heroBackdropSync.lastBakedHero = bakedHero
+                    heroBackdropSync.lastLiveBitmap = liveHeroBitmap
+                    heroBackdropSync.lastAsyncLoaded = asyncHeroLoaded
+                    heroBackdropSync.lastExtendSides = extendSides
+                } else if (
+                    heroBackdropSync.lastNoUsableCover != noUsableCover ||
+                    heroBackdropSync.lastBakedHero !== bakedHero ||
+                    heroBackdropSync.lastLiveBitmap !== liveHeroBitmap ||
+                    heroBackdropSync.lastAsyncLoaded != asyncHeroLoaded ||
+                    heroBackdropSync.lastExtendSides != extendSides
+                ) {
+                    heroBackdropSync.lastNoUsableCover = noUsableCover
+                    heroBackdropSync.lastBakedHero = bakedHero
+                    heroBackdropSync.lastLiveBitmap = liveHeroBitmap
+                    heroBackdropSync.lastAsyncLoaded = asyncHeroLoaded
+                    heroBackdropSync.lastExtendSides = extendSides
+                    val nextRequired = recordedContentVersion.intValue + 1
+                    if (minContentVersionForHero.intValue < nextRequired) {
+                        minContentVersionForHero.intValue = nextRequired
                     }
+                }
+            }
+            val pageFrozen = yos.music.player.ui.navigation.cirro.LocalCirroPageFrozen.current
+            val titleBackdropCaptureEnabled by remember(
+                pageTransition,
+                pageFrozen,
+                overlayHost,
+                recordedContentVersion,
+                minContentVersionForHero,
+            ) {
+                derivedStateOf {
+                    shouldEnableDetailTitleBackdrop(
+                        needsFullBackdrop = overlayHost.needsFullBackdrop,
+                        isTransitioning = pageTransition?.isTransitioning?.value == true || pageFrozen(),
+                        backdropContentVersion = recordedContentVersion.intValue,
+                        minRequiredContentVersion = minContentVersionForHero.intValue,
+                    )
+                }
+            }
+            val registeredCleanBackdrop = yos.music.player.ui.widgets.basic.rememberRegisteredActiveContentBackdrop(
+                backdrop = titleBackdrop,
+            )
+            val topBandSource = yos.music.player.ui.widgets.basic.rememberSonifyTitleTopBandSource(backdrop = titleBackdrop)
+            val titleBackdropMaxCaptureHeight by remember(overlayHost, topBandCaptureHeight, registeredCleanBackdrop) {
+                derivedStateOf {
+                    // 注册为纯净页面源或有展开下拉菜单时保持 Dp.Unspecified，走 LayerBackdropNode 单层 reuseContent 快路径
+                    // 并覆盖底部 240dp 供底栏/迷你播放器切片采样。
+                    if (registeredCleanBackdrop || overlayHost.needsFullBackdrop) Dp.Unspecified else topBandCaptureHeight
                 }
             }
 
             Box(
                 Modifier
                     .fillMaxSize()
+                    .onGloballyPositioned { topBandSource.rootCoordinates[0] = it }
                     .clipToBounds()
-                    .layerBackdrop(
+                    .drawWithContent {
+                        drawContent()
+                        if (titleBackdropCaptureEnabled &&
+                            recordedContentVersion.intValue < minContentVersionForHero.intValue
+                        ) {
+                            recordedContentVersion.intValue = minContentVersionForHero.intValue
+                        }
+                    }
+                    .recordTitleTopBand(
+                        source = topBandSource,
                         backdrop = titleBackdrop,
-                        enabled = titleBackdropEnabled,
-                        clipRect = titleBackdropClipRect,
+                        maxHeight = topBandCaptureHeight,
+                        active = { titleBackdropCaptureEnabled },
                     )
+                    .conditionalLayerBackdrop(
+                        backdrop = titleBackdrop,
+                        captureEnabled = titleBackdropCaptureEnabled,
+                        maxCaptureHeight = titleBackdropMaxCaptureHeight,
+                        reuseContent = true,
+                    )
+                    .trackBackdropPosition(titleBackdrop)
             ) {
+                // 整页底色层（放入录制子树内以启用 DefaultOnDraw + reuseContent=true 单遍录制，
+                // 仍由叶子绘制期读取动画色与透明度，避免 360~550ms 过渡期触发整页重组）
+                DetailPageBackdropFill(
+                    useTrackGradient = useTrackGradient,
+                    pageGradient = pageGradient,
+                    themeBackground = themeBackground,
+                    bgColorState = bgColorState,
+                    placeholderBg = placeholderBg,
+                    alphaState = backdropAlphaState,
+                )
+
                 // 全屏 Hero 背景层（照片 + 烘焙倒影 / 无封面柔和渐变）
                 if (!heroScrolledOut.value) {
                     if (noUsableCover) {
@@ -632,19 +769,27 @@ internal fun FullScreenDetailScaffold(
                                     listState = listState,
                                     overscrollYState = heroOverscrollY,
                                     heroHeightPx = heroHeightPx,
-                                    offscreen = true,
+                                    offscreen = useTrackGradient,
                                 )
                                 .drawWithCache {
-                                    val cachedMask = buildHeroSmoothAlphaMaskCache(
-                                        startY = heroHeightPx * scrimStartFraction,
-                                        endY = (heroHeightPx + bandHeightPx * scrimEndBandFraction).coerceAtMost(size.height),
-                                        totalHeight = size.height,
-                                    )
+                                    val startY = heroHeightPx * scrimStartFraction
+                                    val endY = (heroHeightPx + bandHeightPx * scrimEndBandFraction).coerceAtMost(size.height)
+                                    val cachedMask = if (useTrackGradient) {
+                                        buildHeroSmoothAlphaMaskCache(
+                                            startY = startY,
+                                            endY = endY,
+                                            totalHeight = size.height,
+                                        )
+                                    } else null
+                                    val cachedSolidFade = if (!useTrackGradient) {
+                                        HeroSolidFadeCache(
+                                            startY = startY,
+                                            endY = endY,
+                                            totalHeight = size.height,
+                                        )
+                                    } else null
                                     onDrawWithContent {
-                                        val o = detailHeroOffsetInViewport(listState)
-                                        val effectiveO = o?.let { it + heroOverscrollY.floatValue.coerceAtMost(0f) }
-                                        val scrollA = if (effectiveO == null) 0f
-                                        else (((effectiveO + heroHeightPx) / bandHeightPx).coerceIn(0f, 1f))
+                                        val scrollA = heroScrollAlpha.value
                                         if (scrollA <= 0.001f) return@onDrawWithContent
                                         val revealAlpha = backdropAlphaState.value
                                         bakedHero?.let { bmp ->
@@ -662,13 +807,46 @@ internal fun FullScreenDetailScaffold(
                                             val dimTint = lerp(Color(0xFF101014), scrimTargetColorState.value, 0.45f)
                                             drawRect(
                                                 color = dimTint,
-                                                alpha = dimAlpha,
-                                                blendMode = BlendMode.SrcAtop,
+                                                alpha = if (useTrackGradient) dimAlpha else dimAlpha * scrollA * revealAlpha,
+                                                blendMode = if (useTrackGradient) BlendMode.SrcAtop else BlendMode.SrcOver,
                                             )
                                         }
-                                        drawCachedHeroSmoothAlphaMask(cachedMask)
+                                        if (cachedMask != null) {
+                                            drawCachedHeroSmoothAlphaMask(cachedMask)
+                                        } else if (cachedSolidFade != null) {
+                                            val resolvedBg = if (revealAlpha > 0.001f) {
+                                                lerp(placeholderBg, bgColorState.value, revealAlpha)
+                                            } else {
+                                                placeholderBg
+                                            }
+                                            drawCachedHeroSolidFade(cachedSolidFade, resolvedBg)
+                                        }
                                     }
                                 }
+                        )
+                    } else if (useLiveHeroBlur) {
+                        DetailLiveHeroBlurBox(
+                            bitmap = liveHeroBitmap,
+                            heroHeight = heroHeight,
+                            bandHeight = bandHeight,
+                            heroHeightPx = heroHeightPx,
+                            bandHeightPx = bandHeightPx,
+                            bakeW = bakeW,
+                            bakePhotoH = bakePhotoH,
+                            bakeBandH = bakeBandH,
+                            bakeBlurPx = bakeBlurPx,
+                            extendSides = extendSides,
+                            scrimStartFraction = scrimStartFraction,
+                            scrimEndBandFraction = scrimEndBandFraction,
+                            useTrackGradient = useTrackGradient,
+                            listState = listState,
+                            heroOverscrollY = heroOverscrollY,
+                            heroScrollAlpha = heroScrollAlpha,
+                            backdropAlphaState = backdropAlphaState,
+                            heroDimAlphaState = heroDimAlphaState,
+                            bgColorState = bgColorState,
+                            scrimTargetColorState = scrimTargetColorState,
+                            placeholderBg = placeholderBg,
                         )
                     } else {
                         Box(
@@ -680,26 +858,57 @@ internal fun FullScreenDetailScaffold(
                                     overscrollYState = heroOverscrollY,
                                     heroHeightPx = heroHeightPx,
                                     fadeWithViewport = true,
-                                    offscreen = true,
+                                    offscreen = useTrackGradient,
                                 )
                                 .drawWithCache {
-                                    val cachedMask = buildHeroSmoothAlphaMaskCache(
-                                        startY = heroHeightPx * scrimStartFraction,
-                                        endY = heroHeightPx,
-                                        totalHeight = size.height,
-                                    )
+                                    val startY = heroHeightPx * scrimStartFraction
+                                    val endY = heroHeightPx
+                                    val cachedMask = if (useTrackGradient) {
+                                        buildHeroSmoothAlphaMaskCache(
+                                            startY = startY,
+                                            endY = endY,
+                                            totalHeight = size.height,
+                                        )
+                                    } else null
+                                    val cachedSolidFade = if (!useTrackGradient) {
+                                        HeroSolidFadeCache(
+                                            startY = startY,
+                                            endY = endY,
+                                            totalHeight = size.height,
+                                        )
+                                    } else null
                                     onDrawWithContent {
                                         drawContent()
                                         val dimAlpha = heroDimAlphaState.value
                                         if (dimAlpha > 0.001f) {
                                             val dimTint = lerp(Color(0xFF101014), scrimTargetColorState.value, 0.45f)
-                                            drawRect(
-                                                color = dimTint,
-                                                alpha = dimAlpha,
-                                                blendMode = BlendMode.SrcAtop,
-                                            )
+                                            if (!useTrackGradient && extendSides && size.width > heroHeightPx) {
+                                                val left = (size.width - heroHeightPx) * 0.5f
+                                                drawRect(
+                                                    color = dimTint,
+                                                    topLeft = Offset(left, 0f),
+                                                    size = Size(heroHeightPx, size.height),
+                                                    alpha = dimAlpha,
+                                                )
+                                            } else {
+                                                drawRect(
+                                                    color = dimTint,
+                                                    alpha = dimAlpha,
+                                                    blendMode = if (useTrackGradient) BlendMode.SrcAtop else BlendMode.SrcOver,
+                                                )
+                                            }
                                         }
-                                        drawCachedHeroSmoothAlphaMask(cachedMask)
+                                        if (cachedMask != null) {
+                                            drawCachedHeroSmoothAlphaMask(cachedMask)
+                                        } else if (cachedSolidFade != null) {
+                                            val revealAlpha = backdropAlphaState.value
+                                            val resolvedBg = if (revealAlpha > 0.001f) {
+                                                lerp(placeholderBg, bgColorState.value, revealAlpha)
+                                            } else {
+                                                placeholderBg
+                                            }
+                                            drawCachedHeroSolidFade(cachedSolidFade, resolvedBg)
+                                        }
                                     }
                                 }
                         ) {
@@ -732,6 +941,7 @@ internal fun FullScreenDetailScaffold(
                                 },
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
+                                onSuccess = { asyncHeroLoaded = true },
                                 onError = { heroImageFailed = true },
                                 modifier = if (extendSides) {
                                     Modifier.size(heroHeight).align(Alignment.TopCenter)
@@ -817,26 +1027,36 @@ internal fun FullScreenDetailScaffold(
                 }
             }
 
-            // 顶部液态玻璃栏：未滚动时按钮玻璃底常驻确保任意封面可读；滚过 Hero 后背板与小标题平滑浮现
-            Box(Modifier.fillMaxWidth().zIndex(1f)) {
-                TitleBar(
-                    title = title,
-                    onBack = onBack,
-                    showSmallTitle = showSmallTitle,
-                    backdrop = titleBackdrop,
-                    barBackgroundVisible = barBackgroundVisible,
-                    backIconTint = contentColor,
-                    alwaysShowButtonGlass = true,
-                    rightBarIcon = rightBarIcon,
-                )
-            }
+            // 覆盖层（顶栏、附加浮层、下拉菜单宿主）位于录制子树之外，安全下发 GlasmioBackdropProvider。
+            // 通过 topBandSource（内置 PositionIndependentSource CanvasBackdrop）向顶栏渐进模糊与返回圆钮供源，
+            // 转场/冻结/侧栏形变期实现真正 0 失效与 0 图层重绘，避免详情页 1925×2000 Offscreen 纹理逐帧失效。
+            GlasmioBackdropProvider(titleBackdrop) {
+                // 顶部液态玻璃栏：未滚动时按钮玻璃底常驻确保任意封面可读；滚过 Hero 后背板与小标题平滑浮现
+                CompositionLocalProvider(
+                    yos.music.player.ui.widgets.basic.LocalTitleTopBandSource provides topBandSource,
+                ) {
+                    Box(Modifier.fillMaxWidth().zIndex(1f)) {
+                        TitleBar(
+                            title = title,
+                            onBack = onBack,
+                            showSmallTitle = showSmallTitle,
+                            backdrop = titleBackdrop,
+                            barBackgroundVisible = barBackgroundVisible,
+                            backIconTint = contentColor,
+                            alwaysShowButtonGlass = true,
+                            backdropContentEpoch = { minContentVersionForHero.intValue },
+                            rightBarIcon = rightBarIcon,
+                        )
+                    }
+                }
 
-            // 页面附加浮层（如右侧 MochiIndexBar）
-            overlayContent?.invoke(this)
+                // 页面附加浮层（如右侧 MochiIndexBar）
+                overlayContent?.invoke(this)
 
-            // 玻璃下拉菜单弹层宿主（必须在 pageBackdrop 录制层之外避免自引用）
-            Box(Modifier.fillMaxSize().zIndex(2f)) {
-                TitleOverlayHostSlot(overlayHost)
+                // 玻璃下拉菜单弹层宿主（必须在 titleBackdrop 录制层之外避免自引用）
+                Box(Modifier.fillMaxSize().zIndex(2f)) {
+                    TitleOverlayHostSlot(overlayHost)
+                }
             }
         }
     }
@@ -927,6 +1147,193 @@ internal fun DetailTintedDivider(
 }
 
 @Composable
+private fun DetailLiveHeroBlurBox(
+    bitmap: Bitmap,
+    heroHeight: Dp,
+    bandHeight: Dp,
+    heroHeightPx: Float,
+    bandHeightPx: Float,
+    bakeW: Int,
+    bakePhotoH: Int,
+    bakeBandH: Int,
+    bakeBlurPx: Float,
+    extendSides: Boolean,
+    scrimStartFraction: Float,
+    scrimEndBandFraction: Float,
+    useTrackGradient: Boolean,
+    listState: LazyListState,
+    heroOverscrollY: androidx.compose.runtime.FloatState,
+    heroScrollAlpha: State<Float>,
+    backdropAlphaState: State<Float>,
+    heroDimAlphaState: State<Float>,
+    bgColorState: State<Color>,
+    scrimTargetColorState: State<Color>,
+    placeholderBg: Color,
+) {
+    // API 33+ 首帧实时硬件渐进模糊缓存层：直接复用 Coil MemoryCache 中的硬件位图，
+    // 仅录制 1 次至 Offscreen GraphicsLayer（同源 AGSL 32 点渐进模糊 + 8 点去噪），
+    // 零 GPU→CPU 回读、零转场逐帧着色器开销；横屏左右镜像模糊翼首帧即完整呈现，
+    // 动画落稳后由 bakedHero 无缝接管并自动释放此 GraphicsLayer。
+    val liveHeroLayer = rememberGraphicsLayer()
+    val liveRecordState = remember(liveHeroLayer) {
+        object {
+            var lastBitmap: Bitmap? = null
+            var lastW: Int = 0
+            var lastPhotoH: Int = 0
+            var lastBandH: Int = 0
+            var lastExtendSides: Boolean = false
+            var recorded: Boolean = false
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(heroHeight + bandHeight)
+            .detailHeroStretchLayer(
+                listState = listState,
+                overscrollYState = heroOverscrollY,
+                heroHeightPx = heroHeightPx,
+                offscreen = useTrackGradient,
+            )
+            // RuntimeShader RenderEffect 默认无输出边界，必须显式裁剪到 Hero 自身尺寸，
+            // 防止着色器向下溢出盖住列表区背景色并白耗底部区域 GPU 采样开销。
+            .clipToBounds()
+            .drawWithCache {
+                val startY = heroHeightPx * scrimStartFraction
+                val endY = (heroHeightPx + bandHeightPx * scrimEndBandFraction).coerceAtMost(size.height)
+                val reflStartY = (heroHeightPx - bandHeightPx * CollectionReflectionFadeStartFraction)
+                    .coerceAtLeast(0f)
+                val reflEndY = (heroHeightPx + bandHeightPx * CollectionReflectionFadeEndFraction)
+                    .coerceAtMost(size.height)
+                val reflectionRenderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    createHeroReflectionRenderEffect(
+                        widthPx = bakeW,
+                        photoHeightPx = bakePhotoH,
+                        bandHeightPx = bakeBandH,
+                        maxBlurRadiusPx = bakeBlurPx,
+                        extendSides = extendSides,
+                        blurStartPhotoFraction = CollectionReflectionBlurStartPhotoFraction,
+                    )
+                } else null
+                val cachedReflMask = if (useTrackGradient) {
+                    buildHeroAlphaMaskCache(
+                        startY = reflStartY,
+                        endY = reflEndY,
+                        totalHeight = size.height,
+                        stops = HeroReflectionAlphaStops,
+                    )
+                } else null
+                val cachedReflSolidFade = if (!useTrackGradient) {
+                    HeroSolidFadeCache(
+                        startY = reflStartY,
+                        endY = reflEndY,
+                        totalHeight = size.height,
+                        fractions = HeroReflectionFadeFractions,
+                    )
+                } else null
+                val cachedMask = if (useTrackGradient) {
+                    buildHeroSmoothAlphaMaskCache(
+                        startY = startY,
+                        endY = endY,
+                        totalHeight = size.height,
+                    )
+                } else null
+                val cachedSolidFade = if (!useTrackGradient) {
+                    HeroSolidFadeCache(
+                        startY = startY,
+                        endY = endY,
+                        totalHeight = size.height,
+                    )
+                } else null
+                onDrawWithContent {
+                    val scrollA = heroScrollAlpha.value
+                    if (scrollA <= 0.001f) return@onDrawWithContent
+                    if (!bitmap.isRecycled && reflectionRenderEffect != null) {
+                        val totalBakeH = bakePhotoH + bakeBandH
+                        if (!liveRecordState.recorded ||
+                            liveRecordState.lastBitmap !== bitmap ||
+                            liveRecordState.lastW != bakeW ||
+                            liveRecordState.lastPhotoH != bakePhotoH ||
+                            liveRecordState.lastBandH != bakeBandH ||
+                            liveRecordState.lastExtendSides != extendSides
+                        ) {
+                            liveHeroLayer.clip = true
+                            liveHeroLayer.compositingStrategy =
+                                androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+                            liveHeroLayer.renderEffect = reflectionRenderEffect
+                            liveHeroLayer.record(IntSize(bakeW, totalBakeH)) {
+                                drawIntoCanvas { canvas ->
+                                    drawHeroPhotoAndReflection(
+                                        canvas = canvas.nativeCanvas,
+                                        src = bitmap,
+                                        widthPx = bakeW,
+                                        photoHeightPx = bakePhotoH,
+                                        bandHeightPx = bakeBandH,
+                                        extendSides = extendSides,
+                                    )
+                                }
+                            }
+                            liveRecordState.lastBitmap = bitmap
+                            liveRecordState.lastW = bakeW
+                            liveRecordState.lastPhotoH = bakePhotoH
+                            liveRecordState.lastBandH = bakeBandH
+                            liveRecordState.lastExtendSides = extendSides
+                            liveRecordState.recorded = true
+                        }
+                        liveHeroLayer.alpha = scrollA
+                        drawClippedScaledHeroLayer(
+                            layer = liveHeroLayer,
+                            sx = size.width / bakeW.toFloat(),
+                            sy = size.height / totalBakeH.toFloat(),
+                        )
+                    }
+                    val revealAlpha = backdropAlphaState.value
+                    val resolvedBg = if (revealAlpha > 0.001f) {
+                        lerp(placeholderBg, bgColorState.value, revealAlpha)
+                    } else {
+                        placeholderBg
+                    }
+                    if (cachedReflMask != null) {
+                        drawCachedHeroSmoothAlphaMask(cachedReflMask)
+                    } else if (cachedReflSolidFade != null) {
+                        drawCachedHeroSolidFade(cachedReflSolidFade, resolvedBg)
+                    }
+                    val dimAlpha = heroDimAlphaState.value
+                    if (dimAlpha > 0.001f) {
+                        val dimTint = lerp(Color(0xFF101014), scrimTargetColorState.value, 0.45f)
+                        drawRect(
+                            color = dimTint,
+                            alpha = if (useTrackGradient) dimAlpha else dimAlpha * scrollA,
+                            blendMode = if (useTrackGradient) BlendMode.SrcAtop else BlendMode.SrcOver,
+                        )
+                    }
+                    if (cachedMask != null) {
+                        drawCachedHeroSmoothAlphaMask(cachedMask)
+                    } else if (cachedSolidFade != null) {
+                        drawCachedHeroSolidFade(cachedSolidFade, resolvedBg)
+                    }
+                }
+            }
+    )
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawClippedScaledHeroLayer(
+    layer: androidx.compose.ui.graphics.layer.GraphicsLayer,
+    sx: Float,
+    sy: Float,
+) {
+    val canvas = drawContext.canvas
+    canvas.save()
+    try {
+        canvas.clipRect(0f, 0f, size.width, size.height)
+        canvas.scale(sx, sy)
+        drawLayer(layer)
+    } finally {
+        canvas.restore()
+    }
+}
+
+@Composable
 private fun DetailPageBackdropFill(
     useTrackGradient: Boolean,
     pageGradient: PageGradient?,
@@ -994,6 +1401,79 @@ private fun DetailFallbackHeroArtwork(
     }
 }
 
+private val HeroSmoothFadeFractions: FloatArray = FloatArray(17) { i ->
+    val t = i / 16f
+    (t * t * (3f - 2f * t)).coerceIn(0f, 1f)
+}
+
+internal fun evaluateReflectionSolidFadeAlpha(
+    t: Float,
+    fadePower: Float = CollectionReflectionFadePower,
+): Float = t.coerceIn(0f, 1f).pow(fadePower).coerceIn(0f, 1f)
+
+private val HeroReflectionFadeFractions: FloatArray = FloatArray(17) { i ->
+    evaluateReflectionSolidFadeAlpha(i / 16f)
+}
+
+private val HeroReflectionAlphaStops: Array<Pair<Float, Color>> = Array(17) { i ->
+    val t = i / 16f
+    t to Color.Black.copy(alpha = (1f - evaluateReflectionSolidFadeAlpha(t)).coerceIn(0f, 1f))
+}
+
+/**
+ * 纯底色页（非渐变背景）专用 `SrcOver` 溶出画刷缓存：
+ * 与离屏 `DstIn` 数学上逐像素等价，省掉 1280×1945 全宽 `CompositingStrategy.Offscreen` FBO，
+ * 并按底色值缓存 Brush 避免每帧分配数组与 Skia Shader。
+ */
+private class HeroSolidFadeCache(
+    startY: Float,
+    endY: Float,
+    val totalHeight: Float,
+    private val fractions: FloatArray = HeroSmoothFadeFractions,
+) {
+    val safeStart: Float = startY.coerceIn(0f, totalHeight)
+    val safeEnd: Float = endY.coerceIn(safeStart + 1f, totalHeight.coerceAtLeast(safeStart + 1f))
+    private var lastColor: Color = Color.Unspecified
+    private var cachedBrush: Brush? = null
+
+    fun brushFor(bgColor: Color): Brush {
+        val existing = cachedBrush
+        if (existing != null && bgColor == lastColor) return existing
+        val denom = (fractions.size - 1).coerceAtLeast(1).toFloat()
+        val stops = Array(fractions.size) { i ->
+            val t = i / denom
+            t to bgColor.copy(alpha = fractions[i])
+        }
+        val created = Brush.verticalGradient(
+            colorStops = stops,
+            startY = safeStart,
+            endY = safeEnd,
+        )
+        lastColor = bgColor
+        cachedBrush = created
+        return created
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCachedHeroSolidFade(
+    cache: HeroSolidFadeCache,
+    bgColor: Color,
+) {
+    drawRect(
+        brush = cache.brushFor(bgColor),
+        topLeft = Offset(0f, cache.safeStart),
+        size = Size(size.width, (cache.safeEnd - cache.safeStart).coerceAtLeast(0f)),
+    )
+    if (cache.totalHeight > cache.safeEnd - 1f) {
+        val solidTop = (cache.safeEnd - 1f).coerceAtLeast(0f)
+        drawRect(
+            color = bgColor,
+            topLeft = Offset(0f, solidTop),
+            size = Size(size.width, (cache.totalHeight - solidTop + 1f).coerceAtLeast(0f)),
+        )
+    }
+}
+
 private val HeroSmoothAlphaStops: Array<Pair<Float, Color>> = Array(17) { i ->
     val t = i / 16f
     val smooth = t * t * (3f - 2f * t)
@@ -1011,11 +1491,23 @@ private fun buildHeroSmoothAlphaMaskCache(
     startY: Float,
     endY: Float,
     totalHeight: Float,
+): HeroSmoothAlphaMaskCache = buildHeroAlphaMaskCache(
+    startY = startY,
+    endY = endY,
+    totalHeight = totalHeight,
+    stops = HeroSmoothAlphaStops,
+)
+
+private fun buildHeroAlphaMaskCache(
+    startY: Float,
+    endY: Float,
+    totalHeight: Float,
+    stops: Array<Pair<Float, Color>>,
 ): HeroSmoothAlphaMaskCache {
     val safeStart = startY.coerceIn(0f, totalHeight)
     val safeEnd = endY.coerceIn(safeStart + 1f, totalHeight.coerceAtLeast(safeStart + 1f))
     val brush = Brush.verticalGradient(
-        colorStops = HeroSmoothAlphaStops,
+        colorStops = stops,
         startY = safeStart,
         endY = safeEnd,
     )
@@ -1068,8 +1560,60 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawHeroSmoothAlph
     )
 }
 
-private fun detailHeroOffsetInViewport(listState: LazyListState): Int? =
-    listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == DetailHeroItemKey }?.offset
+internal fun isDetailHeroScrolledOut(
+    visibleItemsEmpty: Boolean,
+    heroItemOffset: Int?,
+    heroHeightPx: Float,
+    firstVisibleItemIndex: Int,
+): Boolean {
+    if (visibleItemsEmpty) return firstVisibleItemIndex > 0
+    return heroItemOffset == null || heroItemOffset + heroHeightPx <= 0f
+}
+
+internal fun shouldEnableDetailTitleBackdrop(
+    needsFullBackdrop: Boolean,
+    isTransitioning: Boolean,
+    backdropContentVersion: Int,
+    minRequiredContentVersion: Int,
+): Boolean = needsFullBackdrop ||
+    !isTransitioning ||
+    backdropContentVersion < minRequiredContentVersion
+
+private fun detailHeroOffsetInViewport(listState: LazyListState): Int? {
+    val visible = listState.layoutInfo.visibleItemsInfo
+    if (visible.isEmpty()) {
+        return if (listState.firstVisibleItemIndex == 0) -listState.firstVisibleItemScrollOffset else null
+    }
+    return visible.firstOrNull()?.takeIf { it.key == DetailHeroItemKey }?.offset
+}
+
+/**
+ * Keep pixel-by-pixel scrolling in the translation layer. The artwork drawing only needs to
+ * invalidate once its clamped fade actually changes, including the live blur fallback.
+ */
+@Composable
+internal fun rememberDetailHeroScrollAlpha(
+    listState: LazyListState,
+    overscrollYState: androidx.compose.runtime.FloatState,
+    heroHeightPx: Float,
+    bandHeightPx: Float,
+): State<Float> = remember(listState, overscrollYState, heroHeightPx, bandHeightPx) {
+    derivedStateOf(structuralEqualityPolicy()) {
+        detailHeroScrollAlpha(listState, overscrollYState, heroHeightPx, bandHeightPx)
+    }
+}
+
+internal fun detailHeroScrollAlpha(
+    listState: LazyListState,
+    overscrollYState: androidx.compose.runtime.FloatState,
+    heroHeightPx: Float,
+    bandHeightPx: Float,
+): Float {
+    val o = detailHeroOffsetInViewport(listState)
+    val effectiveO = o?.let { it + overscrollYState.floatValue.coerceAtMost(0f) }
+    return if (effectiveO == null) 0f
+    else (((effectiveO + heroHeightPx) / bandHeightPx).coerceIn(0f, 1f))
+}
 
 private fun Modifier.detailHeroStretchLayer(
     listState: LazyListState,

@@ -18,7 +18,7 @@ import yos.music.player.ui.widgets.basic.RoundColumn
 import yos.music.player.ui.widgets.basic.Title
 import yos.music.player.ui.navigation.popBackStackSafely
 
-private data class AckEntry(val name: String, val desc: String, val url: String)
+private data class AckEntry(val name: String, val desc: String, val url: String? = null)
 
 // 前两项为项目级上游，必须保持第一、第二的顺序
 private val ackProjects = listOf(
@@ -61,16 +61,48 @@ private val ackProjects = listOf(
         name = "ComposeOverscroll",
         desc = "列表越界回弹效果（overscroll_core 模块），由 cormor 开发（GPL-3.0）",
         url = "https://github.com/Cormor/ComposeOverscroll"
+    ),
+    AckEntry(
+        name = "Cirro",
+        desc = "连续卡片缩放导航引擎、弹簧动效、封面取色算法、音频输出切换面板与黑胶唱片模式的移植/参考来源，由 Nevodev 开发（PolyForm Noncommercial 1.0.0）",
+        url = "https://github.com/Nevodev/Cirro"
+    ),
+    AckEntry(
+        name = "Kasumi",
+        desc = "歌词页底部播放控件自动隐藏、显隐动效、底部羽化遮罩与柔和歌词动画曲线的移植/参考来源",
+        url = null
+    ),
+    AckEntry(
+        name = "MeiloX",
+        desc = "十段均衡器、自动混音、节拍分析与变速算法移植自 MeiloX 2.0.1（GPLv3），源自 Mei 与 MeloX",
+        url = "https://github.com/NEORUAA/MeiloX"
+    ),
+    AckEntry(
+        name = "BeatNet",
+        desc = "节拍与强拍识别模型，由 Mojtaba Heydari 开发，使用 MeiloX 转换的权重（CC BY 4.0）",
+        url = "https://github.com/mjhydri/BeatNet"
+    ),
+    AckEntry(
+        name = "LiveSort",
+        desc = "智能过渡（Crossfade）音频首尾特征分析（BPM 节拍、RMS 能量与静音尾段识别）的移植来源，由 LuN3cy 开发",
+        url = "https://github.com/LuN3cy/LiveSort"
+    ),
+    AckEntry(
+        name = "GZ Media Vinyl Visualizer Library",
+        desc = "黑胶唱片模式的盘面纹理素材来源（见 app/src/main/assets/vinyl/README.md）",
+        url = "https://www.gzna.com/vinyl-visualizer/library/"
     )
 )
 
 private val ackLibraries = listOf(
     AckEntry("Jetpack Compose", "Android 声明式 UI 框架", "https://developer.android.com/jetpack/compose"),
     AckEntry("Media3 / ExoPlayer", "音频播放内核", "https://github.com/androidx/media3"),
+    AckEntry("libusbdac", "USB 独占协议与原生等时传输，基于 v0.3.0 适配（GPL-3.0-or-later）", "https://github.com/ostrichbat2k/libusbdac"),
+    AckEntry("libFLAC", "USB 独占的整数无损解码（BSD-3-Clause）", "https://github.com/xiph/flac"),
+    AckEntry("Apple Lossless Audio Codec", "USB 独占 ALAC 整数解码（Apache-2.0）", "https://github.com/macosforge/alac"),
     AckEntry("Coil", "图片加载与缓存", "https://github.com/coil-kt/coil"),
     AckEntry("Accompanist", "Compose 工具库（Insets、Pager 等）", "https://github.com/google/accompanist"),
-    AckEntry("Backdrop", "液态玻璃背景模糊效果", "https://github.com/Kyant0/backdrop"),
-    AckEntry("Haze", "模糊玻璃材质", "https://github.com/chrisbanes/haze"),
+    AckEntry("Glasmio", "iOS 27 风格液态玻璃渲染、自适应导航与级联菜单组件库", "https://github.com/neoruaa/Glasmio"),
     AckEntry("Cupertino", "iOS 风格 Compose 组件", "https://github.com/alexzhirkevich/cupertino"),
     AckEntry("ComposeDataSaver", "Compose 数据持久化", "https://github.com/FunnySaltyFish/ComposeDataSaver"),
     AckEntry("AndroidUtilCode", "Android 工具类库", "https://github.com/Blankj/AndroidUtilCode"),
@@ -136,9 +168,12 @@ fun Acknowledgements(navController: NavController) =
                         ListHeader(content = stringResource(id = R.string.settings_others_about_ack_projects))
                         RoundColumn {
                             ackProjects.forEach { entry ->
-                                LabelItem(title = entry.name, desc = entry.desc) {
-                                    startWeb(url = entry.url, context)
-                                }
+                                LabelItem(
+                                    title = entry.name,
+                                    desc = entry.desc,
+                                    showArrow = entry.url != null,
+                                    onClick = entry.url?.let { url -> { startWeb(url = url, context) } },
+                                )
                             }
                         }
                     }
@@ -152,9 +187,12 @@ fun Acknowledgements(navController: NavController) =
                         ListHeader(content = stringResource(id = R.string.settings_others_about_ack_libraries))
                         RoundColumn {
                             ackLibraries.forEach { entry ->
-                                LabelItem(title = entry.name, desc = entry.desc) {
-                                    startWeb(url = entry.url, context)
-                                }
+                                LabelItem(
+                                    title = entry.name,
+                                    desc = entry.desc,
+                                    showArrow = entry.url != null,
+                                    onClick = entry.url?.let { url -> { startWeb(url = url, context) } },
+                                )
                             }
                         }
                     }

@@ -39,6 +39,8 @@ import yos.music.player.code.utils.others.Vibrator
 import yos.music.player.data.libraries.BottomBarLayoutStore
 import yos.music.player.data.libraries.HomeLayoutStore
 import yos.music.player.data.libraries.LibraryLayoutStore
+import yos.music.player.data.libraries.LocalLibraryLayoutStore
+import yos.music.player.data.libraries.SettingsLibrary
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 
 /**
@@ -58,8 +60,17 @@ fun LayoutCustomizationPreviewStrip(
     val homeSections by HomeLayoutStore.sections
     val visibleHomeCount = homeSections.count { it.visible }
 
+    val displayMode = SettingsLibrary.libraryDisplayMode
+    val showOnlineLibrary = displayMode.showsOnline
+    val showLocalLibrary = displayMode.showsLocal
     val librarySections by LibraryLayoutStore.sections
-    val visibleLibraryCount = librarySections.count { it.visible }
+    val localLibrarySections by LocalLibraryLayoutStore.sections
+    val visibleLibraryCount =
+        (if (showOnlineLibrary) librarySections.count { it.visible } else 0) +
+            (if (showLocalLibrary) localLibrarySections.count { it.visible } else 0)
+    val totalLibraryCount =
+        (if (showOnlineLibrary) librarySections.size else 0) +
+            (if (showLocalLibrary) localLibrarySections.size else 0)
 
     Row(
         modifier = Modifier
@@ -70,6 +81,7 @@ fun LayoutCustomizationPreviewStrip(
         LayoutThumbTile(
             modifier = Modifier.weight(1f),
             tab = LayoutCustomTab.BOTTOM_BAR,
+            tabCount = visibleTabCount,
             title = stringResource(id = R.string.settings_performance_ui_customize_tab_bottom_bar),
             summary = stringResource(
                 id = R.string.settings_performance_ui_customize_summary_tabs,
@@ -101,7 +113,7 @@ fun LayoutCustomizationPreviewStrip(
             summary = stringResource(
                 id = R.string.settings_performance_ui_customize_summary_sections,
                 visibleLibraryCount,
-                librarySections.size
+                totalLibraryCount
             ),
             onClick = {
                 Vibrator.click(context)
@@ -117,6 +129,7 @@ private fun LayoutThumbTile(
     tab: LayoutCustomTab,
     title: String,
     summary: String,
+    tabCount: Int = 0,
     onClick: () -> Unit,
 ) {
     val dark = isFlamingoInDarkMode()
@@ -177,8 +190,8 @@ private fun LayoutThumbTile(
                             cornerRadius = CornerRadius(barH / 2f),
                         )
                         val dotSize = barH * 0.42f
-                        val gap = (contentW - dotSize * 4f) / 5f
-                        for (i in 0 until 4) {
+                        val gap = (contentW - dotSize * tabCount) / (tabCount + 1)
+                        for (i in 0 until tabCount) {
                             drawRoundRect(
                                 color = if (i == 0) accent else accent.copy(alpha = 0.45f),
                                 topLeft = Offset(

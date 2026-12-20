@@ -13,6 +13,7 @@ import yos.music.player.code.utils.lrc.LyricEntry
 enum class TransitionDisplayMode {
     SMOOTH,
     SMART,
+    AUTOMIX,
 }
 
 @Stable
@@ -29,6 +30,9 @@ object MediaViewModelObject {
     val bitmap: MutableState<Uri?> = mutableStateOf(null)
 
     val isPlaying: MutableState<Boolean> = mutableStateOf(false)
+
+    /** Media3 真实播放状态（IDLE/BUFFERING/READY/ENDED）；用于区分「已出声推进」与「缓冲卡住」。 */
+    val playbackState = mutableIntStateOf(androidx.media3.common.Player.STATE_IDLE)
 
     // Media3 播放模式的唯一 Compose 状态源；由 Player.Listener 从真实播放器回流更新。
     val shuffleModeEnabled: MutableState<Boolean> = mutableStateOf(false)

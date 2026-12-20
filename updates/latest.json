@@ -1,53 +1,49 @@
 {
-    "schemaVersion":  1,
-    "applicationId":  "com.sonify.music",
-    "versionCode":  16,
-    "versionName":  "0.2.8",
-    "publishedAt":  "2026-12-06T11:21:22Z",
-    "minSdk":  23,
-    "abis":  [
-                 "arm64-v8a",
-                 "armeabi-v7a"
-             ],
-    "apkUrl":  "https://github.com/XiaoZhi0729/Sonify/releases/download/v0.2.8/Sonify-v0.2.8.apk",
-    "mirrorApkUrls":  [
-                          "https://gitee.com/XiaoZhi114514/Sonify/releases/download/v0.2.8/Sonify-v0.2.8.apk"
-                      ],
-    "apkSize":  29224504,
-    "sha256":  "d7cc471382738e49d161d8c1fd0df44e5c7aa9e916aea43f53ed9d965ed4cc7e",
-    "releasePageUrl":  "https://github.com/XiaoZhi0729/Sonify/releases/tag/v0.2.8",
-    "releaseNotes":  {
-                         "en":  [
-                                    "Now Playing & Lyrics: lyric share cards (1080p/2K, Ultra HDR/PNG), Vinyl Disc cover style, and Lyrics Motion styles (Gentle/Snappy) with live preview.",
-                                    "Music Video & Listen Together: full-screen Liquid Glass MV player with gestures and quality switch; new Listen Together rooms.",
-                                    "Local Library: revamped Local Roam, Local Daily Picks, Recently Added, and swipe-to-favorite on song rows.",
-                                    "Customization & Settings: 3-in-1 Customize Layout (bottom bar, home, library), auto-collapse bottom bar on scroll, Kugou account card, and cache detail manager.",
-                                    "Playback & Engine: ALAC FFmpeg decoding, GPU/NNAPI vocal separation acceleration, phonetic/romanized lyrics toggle, and active-track queue highlight.",
-                                    "Performance & Fixes: offscreen pyramid blur cache, Cirro/Mochi transition fixes, and portrait cover width fix."
-                                ],
-                         "zh-CN":  [
-                                       "播放页与歌词：新增歌词分享卡片（1080p/2K、Ultra HDR/PNG）、黑胶唱片封面样式、歌词动画风格切换（柔和/迅捷）与实时预览。",
-                                       "音乐视频与一起听：新增全屏液态玻璃 MV 播放器（手势调节、清晰度切换、横竖屏）与「一起听」房间功能。",
-                                       "本地曲库焕新：新增本地漫游、本地每日推荐、最近添加，以及歌曲行滑动快捷喜爱。",
-                                       "自定义与设置：三合一自定义布局（底栏/主页/资料库）、底栏滑动自动收缩、设置页酷狗账号卡片与音频/歌词缓存明细管理。",
-                                       "播放与引擎：支持 ALAC FFmpeg 解码、人声分离 GPU/NNAPI 硬件加速、音译歌词开关与播放列表当前曲目高亮滚动。",
-                                       "性能与修复：推荐卡片离屏金字塔模糊缓存、Cirro/Mochi 转场修复及窄屏精选歌单封面宽度修复。"
-                                   ],
-                         "zh-TW":  [
-                                       "播放頁與歌詞：新增歌詞分享卡片（1080p/2K、Ultra HDR/PNG）、黑膠唱片封面樣式、歌詞動畫風格切換（柔和/迅捷）與即時預覽。",
-                                       "音樂影片與一起聽：新增全螢幕液態玻璃 MV 播放器（手勢調整、畫質切換、橫直螢幕）與「一起聽」房間功能。",
-                                       "本機曲庫煥新：新增本機漫遊、本機每日推薦、最近新增，以及歌曲列滑動快速喜愛。",
-                                       "自訂與設定：三合一自訂版面（底欄/首頁/資料庫）、底欄滑動自動收合、設定頁酷狗帳號卡片與音訊/歌詞快取明細管理。",
-                                       "播放與引擎：支援 ALAC FFmpeg 解碼、人聲分離 GPU/NNAPI 硬體加速、音譯歌詞開關與播放清單目前曲目高亮捲動。",
-                                       "效能與修復：推薦卡片離屏金字塔模糊快取、Cirro/Mochi 轉場修復及窄螢幕精選歌單封面寬度修復。"
-                                   ],
-                         "ja":  [
-                                    "再生画面・歌詞：歌詞シェアカード（1080p/2K・Ultra HDR/PNG）、レコード盤カバー、歌詞モーション（Gentle/Snappy）とライブプレビューを追加。",
-                                    "MV・一緒に聴く：全画面リキッドグラス MV プレーヤーと「一緒に聴く」ルーム機能を追加。",
-                                    "ローカルライブラリ：ローカルローム、ローカルデイリーピックアップ、最近の追加、曲行スワイプお気に入りを追加。",
-                                    "カスタマイズ・設定：3in1 レイアウト設定、スクロール時のボトムバー自動折りたたみ、アカウントカード、キャッシュ詳細管理を追加。",
-                                    "再生・エンジン：ALAC FFmpeg デコード、ボーカル分離 GPU/NNAPI 最適化、ルビ/音訳歌詞切替、再生キューの現在曲ハイライト。",
-                                    "性能・修正：オフスクリーンピラミッドぼかしキャッシュ、Cirro/Mochi トランジション修正、縦画面カバー幅修正。"
-                                ]
-                     }
+  "schemaVersion": 1,
+  "applicationId": "com.sonify.music",
+  "versionCode": 22,
+  "versionName": "0.3.0",
+  "publishedAt": "2026-12-20T11:40:54Z",
+  "minSdk": 31,
+  "abis": [
+    "arm64-v8a",
+    "armeabi-v7a"
+  ],
+  "apkUrl": "https://github.com/XiaoZhi0729/Sonify/releases/download/v0.3.0/Sonify-v0.3.0.apk",
+  "mirrorApkUrls": [
+    "https://gitee.com/XiaoZhi114514/Sonify/releases/download/v0.3.0/Sonify-v0.3.0.apk"
+  ],
+  "apkSize": 41388466,
+  "sha256": "9a82d664e9b1afbc7b88ed23f762ccebd23ab9d82c1f37105dab2bdfd81abc65",
+  "releasePageUrl": "https://github.com/XiaoZhi0729/Sonify/releases/tag/v0.3.0",
+  "releaseNotes": {
+    "en": [
+      "Glasmio 0.1.6 Liquid Glass & Tri-Mode Navigation: full migration to native Glasmio pipeline (minSdk raised to Android 12 / API 31), fused top-bar capsules, portrait/landscape/tablet navigation with morphing sidebar, Detach Search Button, standalone Music Gallery tab, and cascading menus.",
+      "Audio Engine, USB Exclusive & Equalizer: added native USB Exclusive output with quick controls, 10-band parametric equalizer with interactive frequency curve, and BeatNet-based AutoMix.",
+      "Playback Queue, Lyrics & Interactions: rebuilt Player Queue & mini-player swipe-to-skip, added Lyricon protocol support, upgraded translation/phonetic popover and lyrics-ui patched29, added multi-artist picker popover, global haptic feedback toggle, and tab-bar drag haptics.",
+      "Onboarding & Visuals: upgraded onboarding live previews and background mode selector (Off / Drift / Mesh) with skip-login confirmation, and enabled Pear Wall fluid mesh background by default.",
+      "Performance & Fixes: trimmed unused glasmio-icons shards, enabled 120Hz single-pass backdrop rendering and 60Hz idle lyric dimming, and fixed tablet split-pane/sidebar, mini-player surface, lyric occlusion, and KRC alignment issues."
+    ],
+    "zh-CN": [
+      "液态玻璃与三模导航（Glasmio 0.1.6）：全应用迁移至原生 Glasmio 管线（最低支持 Android 12 / API 31），对齐顶栏融合胶囊动效，新增竖屏/横屏/平板三模导航与侧边栏变形、独立搜索按钮、音乐画廊独立标签及级联菜单。",
+      "音频引擎、USB 独占与均衡器：新增原生 USB 独占输出与快捷控制面板、十段参数均衡器与交互式频响曲线，以及基于 BeatNet 节拍分析的智能自动混音。",
+      "播放队列、歌词与互动体验：重构播放队列与迷你播放器滑动切歌，接入 Lyricon 歌词协议，升级译文/音译快捷弹窗与 lyrics-ui patched29，新增多歌手选择弹窗、全局震动反馈开关与底栏滑动触感。",
+      "引导页与默认外观：升级引导页实时预览、动态背景模式选择与跳过登录提示弹窗，播放页默认开启流体网格（Pear Wall）动态背景。",
+      "性能与修复：裁剪冗余图标分片，启用无损 120Hz 单遍背景录制与歌词页静置降频 60Hz 省电；修复平板分栏与侧边栏暗闪、迷你播放器表面渲染、歌词遮挡及 KRC 对齐问题。"
+    ],
+    "zh-TW": [
+      "液態玻璃與三模導航（Glasmio 0.1.6）：全應用遷移至原生 Glasmio 管線（最低支援 Android 12 / API 31），對齊頂欄融合膠囊動效，新增直向/橫向/平板三模導航與側邊欄變形、獨立搜尋按鈕、音樂畫廊獨立分頁及級聯選單。",
+      "音訊引擎、USB 獨佔與等化器：新增原生 USB 獨佔輸出與快捷控制面板、十段參數等化器與互動式頻響曲線，以及基於 BeatNet 節拍分析的智慧自動混音。",
+      "播放佇列、歌詞與互動體驗：重構播放佇列與迷你播放器滑動切歌，接入 Lyricon 歌詞協定，升級譯文/音譯快捷彈窗與 lyrics-ui patched29，新增多歌手選擇彈窗、全域震動回饋開關與底欄滑動觸感。",
+      "引導頁與預設外觀：升級引導頁即時預覽、動態背景模式選擇與略過登入提示彈窗，播放頁預設開啟流體網格（Pear Wall）動態背景。",
+      "效能與修復：裁剪冗餘圖示分片，啟用無損 120Hz 單遍背景錄製與歌詞頁靜置降頻 60Hz 省電；修復平板分欄與側邊欄暗閃、迷你播放器表面渲染、歌詞遮擋及 KRC 對齊問題。"
+    ],
+    "ja": [
+      "Glasmio 0.1.6 リキッドグラス・3モードナビ：ネイティブ Glasmio パイプラインへ全面移行（Android 12 / API 31 以上）、統合トップバーカプセル、縦横/タブレット対応ナビとサイドバー変形、独立検索ボタン、音楽ギャラリータブ、カスケードメニューを追加。",
+      "オーディオ・USB排他・EQ：ネイティブ USB 排他出力とクイック操作、対話型カーブ付き 10 バンド EQ、BeatNet ベースの自動ミックス機能を追加。",
+      "再生キュー・歌詞・操作性：再生キュー刷新とミニプレーヤーのスワイプ曲送り、Lyricon 連携、訳詞/音訳ポップオーバーと lyrics-ui patched29、複数アーティスト選択、振動フィードバック設定とタブバー触覚を追加。",
+      "オンボーディング・外観：ライブプレビュー、背景モード選択、ログインスキップ確認ダイアログを改善し、再生画面の流体メッシュ背景をデフォルト有効化。",
+      "性能・修正：未使用アイコン削減、120Hz シングルパス背景描画と歌詞画面の 60Hz 省電力化を実装。タブレット分割表示・サイドバー暗転、ミニプレーヤー描画、歌詞重なり、KRC 同期を修正。"
+    ]
+  }
 }

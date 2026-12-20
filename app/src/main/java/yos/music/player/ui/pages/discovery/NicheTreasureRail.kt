@@ -7,7 +7,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,14 +23,17 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import yos.music.player.ui.navigation.cirro.cirroCornerMaskClipInLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -47,10 +49,10 @@ import me.tatarka.google.material.palettes.TonalPalette
 import yos.music.player.R
 import yos.music.player.data.repositories.KugouNewSong
 import yos.music.player.ui.lazyItemKeys
-import yos.music.player.ui.theme.YosRoundedCornerShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import yos.music.player.ui.theme.isFlamingoInDarkMode
 import yos.music.player.ui.theme.placeholderMusicArtworkRes
-import yos.music.player.ui.widgets.mochi.MochiHorizontalScrollBox
+import yos.music.player.ui.widgets.basic.AdaptiveWidthContainer
 import yos.music.player.ui.widgets.mochi.mochiHorizontalOverscroll
 import yos.music.player.ui.widgets.mochi.rememberMochiSnapFlingBehavior
 
@@ -77,14 +79,13 @@ fun NicheTreasureRail(
     listState: LazyListState = rememberLazyListState(),
 ) {
     val keys = remember(songs) { lazyItemKeys(songs) { it.hash } }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val cardWidth = calculateMusicStoryCardWidth(maxWidth)
+    AdaptiveWidthContainer(Modifier.fillMaxWidth()) { containerWidth ->
+        val cardWidth = calculateMusicStoryCardWidth(containerWidth)
         val endPadding = calculateStartAlignedRailEndPadding(
-            containerWidth = maxWidth,
+            containerWidth = containerWidth,
             cardWidth = cardWidth,
             startPadding = 20.dp
         )
-        MochiHorizontalScrollBox(Modifier.fillMaxWidth()) {
         LazyRow(
             state = listState,
             flingBehavior = rememberMochiSnapFlingBehavior(
@@ -110,7 +111,6 @@ fun NicheTreasureRail(
                 )
             }
         }
-        }
     }
 }
 
@@ -124,17 +124,17 @@ private fun MusicStoryCard(
     val context = LocalContext.current
     val isDark = isFlamingoInDarkMode()
     val extractedHue = rememberFmHue(song.artworkUrl)
-    val targetAccent = if (extractedHue != null) {
-        musicStoryAccentColorFromHue(extractedHue, isDark)
-    } else {
-        MaterialTheme.colorScheme.primary
+    val themeAccent = MaterialTheme.colorScheme.primary
+    val targetAccent = remember(extractedHue, isDark, themeAccent) {
+        extractedHue?.let { musicStoryAccentColorFromHue(it, isDark) } ?: themeAccent
     }
-    val accentColor by animateColorAsState(
+    val accentColor = animateColorAsState(
         targetValue = targetAccent,
         animationSpec = tween(260),
         label = "musicStoryAccent"
     )
-    val coverShape = remember { YosRoundedCornerShape(MusicStoryCoverCornerRadius) }
+    val coverCorners = remember { yos.music.player.ui.navigation.cirro.CirroCornerSpec(MusicStoryCoverCornerRadius) }
+    val coverShape = remember { yos.music.player.ui.theme.YosRoundedCornerShape(MusicStoryCoverCornerRadius) }
 
     val storyQuote = remember(song) {
         song.recommendInfo?.takeIf { it.isNotBlank() }
@@ -157,12 +157,7 @@ private fun MusicStoryCard(
         AsyncImage(
             model = remember(song.artworkUrl, context, placeholderRes) {
                 ImageRequest.Builder(context)
-                    .data(song.artworkUrl)
-                    .size(440)
-                    .precision(Precision.INEXACT)
-                    .apply {
-                        song.artworkUrl?.let { memoryCacheKey("music-story-cover:$it") }
-                    }
+                    .discoveryCardCover(song.artworkUrl, story = true)
                     .crossfade(true)
                     .placeholder(placeholderRes)
                     .error(placeholderRes)
@@ -174,7 +169,10 @@ private fun MusicStoryCard(
             modifier = Modifier
                 .width(MusicStoryCoverWidth)
                 .fillMaxHeight()
-                .clip(coverShape)
+                .graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
+                .cirroCornerMaskClipInLayer(corners = coverCorners)
                 .border(
                     width = 0.5.dp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
@@ -190,13 +188,15 @@ private fun MusicStoryCard(
                 .fillMaxHeight()
                 .padding(top = 4.dp)
         ) {
-            Text(
+            BasicText(
                 text = formatMusicStoryHeader(index),
-                fontWeight = FontWeight.Black,
-                fontSize = 23.sp,
-                lineHeight = 25.sp,
-                letterSpacing = (-0.4).sp,
-                color = accentColor,
+                style = androidx.compose.material3.LocalTextStyle.current.copy(
+                    fontWeight = FontWeight.Black,
+                    fontSize = 23.sp,
+                    lineHeight = 25.sp,
+                    letterSpacing = (-0.4).sp
+                ),
+                color = { accentColor.value },
                 maxLines = 2
             )
 

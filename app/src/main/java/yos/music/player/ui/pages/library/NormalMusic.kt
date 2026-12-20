@@ -1,6 +1,7 @@
 package yos.music.player.ui.pages.library
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,9 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,7 +23,6 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.NonSkippableComposable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,7 +57,6 @@ import yos.music.player.data.libraries.defaultTitle
 import yos.music.player.data.objects.LibraryObject
 import yos.music.player.ui.pages.library.albums.NormalButton
 import yos.music.player.ui.theme.withNight
-import yos.music.player.ui.widgets.basic.LocalTitlePageBackdrop
 import yos.music.player.ui.widgets.basic.SearchTextField
 import yos.music.player.ui.widgets.basic.SonifyDialog
 import yos.music.player.ui.widgets.basic.Title
@@ -66,12 +64,13 @@ import yos.music.player.ui.widgets.basic.TitleBarIcon
 import yos.music.player.ui.widgets.basic.YosWrapper
 import yos.music.player.ui.widgets.basic.rememberIndexScrollOffsetPx
 import yos.music.player.ui.widgets.basic.scrollToIndexedItem
-import yos.music.player.ui.widgets.dropdown.LiquidGlassDropdownMenuItem
-import yos.music.player.ui.widgets.dropdown.TitleBarGlassMenu
+import yos.music.player.ui.widgets.dropdown.GlassSelectionMenuItem
+import yos.music.player.ui.widgets.dropdown.GlassSelectionMenuButton
 import yos.music.player.ui.widgets.mochi.IndexedListResult
 import yos.music.player.ui.widgets.mochi.LocalMochiToast
 import yos.music.player.ui.navigation.popBackStackSafely
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NormalMusic(
     navController: NavController,
@@ -162,7 +161,11 @@ fun NormalMusic(
             val indexedResult = indexedState.value
             val currentItems = indexedResult.sortedItems
             val scope = rememberCoroutineScope()
-            val listState = rememberLazyListState()
+            // Precompose a bounded window for local playlist/favorite rows. This keeps
+            // MusicList and its swipe layer off the fling-critical composition path.
+            val listState = rememberLazyListState(
+                cacheWindow = remember { LazyLayoutCacheWindow(ahead = 320.dp, behind = 320.dp) }
+            )
             val topBarHeightPx = rememberIndexScrollOffsetPx()
             var pendingRemoveSong by remember { mutableStateOf<YosMediaItem?>(null) }
 
@@ -176,21 +179,34 @@ fun NormalMusic(
                     },
                     listState = listState,
                     rightBarIcon = {
-                        // 「更多」是本体化玻璃菜单（NexioSchedule 1.6.5）：
-                        // 顶栏槽只放 42dp 占位，菜单本体（收起态就是这颗钮）住全屏弹层。
-                        TitleBarGlassMenu(
+                        val sortItems = listOf(
+                            GlassSelectionMenuItem(
+                                title = stringResource(id = R.string.normal_button_sort_by_name),
+                                checked = SongSort == SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal,
+                            ) { SongSort = SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal },
+                            GlassSelectionMenuItem(
+                                title = stringResource(id = R.string.normal_button_sort_by_artist),
+                                checked = SongSort == SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal,
+                            ) { SongSort = SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal },
+                            GlassSelectionMenuItem(
+                                title = stringResource(id = R.string.normal_button_sort_by_date),
+                                checked = SongSort == SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal,
+                            ) { SongSort = SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal },
+                            GlassSelectionMenuItem(
+                                title = stringResource(id = R.string.normal_button_sort_ascending),
+                                checked = !EnableDescending,
+                            ) { EnableDescending = false },
+                            GlassSelectionMenuItem(
+                                title = stringResource(id = R.string.normal_button_sort_descending),
+                                checked = EnableDescending,
+                            ) { EnableDescending = true },
+                        )
+                        GlassSelectionMenuButton(
                             expanded = expanded.value,
                             onExpand = { expanded.value = true },
                             onDismiss = { expanded.value = false },
-                            triggerIcon = Icons.Rounded.MoreHoriz,
-                            modifier = Modifier.padding(end = 10.dp),
-                        ) {
-                            SongsSortMenuContent(
-                                selectedSort = SongSort,
-                                descending = EnableDescending,
-                                onDismiss = { expanded.value = false },
-                            )
-                        }
+                            items = sortItems,
+                        )
                     },
                     indexBarLabels = indexedResult.labels,
                     onIndexSelect = { idx ->
@@ -237,7 +253,8 @@ fun NormalMusic(
                                 scope.launch(Dispatchers.IO) {
                                     MediaController.prepare(
                                         currentItems.first(),
-                                        currentItems
+                                        currentItems,
+                                        queueTitle = pageTitle,
                                     )
                                 }
                             }
@@ -252,7 +269,8 @@ fun NormalMusic(
                                 scope.launch(Dispatchers.IO) {
                                     MediaController.prepare(
                                         currentItems.random(),
-                                        currentItems
+                                        currentItems,
+                                        queueTitle = pageTitle,
                                     )
                                 }
                             }
@@ -309,7 +327,8 @@ fun NormalMusic(
                             scope.launch(Dispatchers.IO) {
                                 MediaController.prepare(
                                     music,
-                                    currentItems
+                                    currentItems,
+                                    queueTitle = pageTitle,
                                 )
                             }
                         }
@@ -398,55 +417,3 @@ private fun sortAndIndexSongs(
         )
     }
 }
-
-/**
- * 歌曲页排序玻璃菜单的内容（NexioSchedule 1.6.5 本体化菜单的菜单项）。
- *
- * 排序方式与顺序是两个独立维度，所以点完不收（保持打开连着调）。行尾勾实时反映
- * 调用方读好的 [selectedSort]/[descending]。分割线把两组分开（左缘与行文字对齐 22dp）。
- */
-@Composable
-@NonSkippableComposable
-private fun SongsSortMenuContent(
-    selectedSort: Int,
-    descending: Boolean,
-    onDismiss: () -> Unit,
-) {
-    LiquidGlassDropdownMenuItem(
-        text = stringResource(id = R.string.normal_button_sort_by_name),
-        onClick = { SongSort = SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal },
-        selected = selectedSort == SettingsLibrary.SongSortEnum.MUSIC_TITLE.ordinal,
-    )
-    LiquidGlassDropdownMenuItem(
-        text = stringResource(id = R.string.normal_button_sort_by_artist),
-        onClick = { SongSort = SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal },
-        selected = selectedSort == SettingsLibrary.SongSortEnum.ARTIST_NAME.ordinal,
-    )
-    LiquidGlassDropdownMenuItem(
-        text = stringResource(id = R.string.normal_button_sort_by_date),
-        onClick = { SongSort = SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal },
-        selected = selectedSort == SettingsLibrary.SongSortEnum.MODIFIED_DATE.ordinal,
-    )
-    SongsSortMenuDivider()
-    LiquidGlassDropdownMenuItem(
-        text = stringResource(id = R.string.normal_button_sort_ascending),
-        onClick = { EnableDescending = false },
-        selected = !descending,
-    )
-    LiquidGlassDropdownMenuItem(
-        text = stringResource(id = R.string.normal_button_sort_descending),
-        onClick = { EnableDescending = true },
-        selected = descending,
-    )
-}
-
-/** 排序方式与顺序两组之间的细分割线：左缘与行文字对齐（行 8dp 内缩 + 14dp 内边距）。 */
-@Composable
-private fun SongsSortMenuDivider() =
-    Spacer(
-        modifier = Modifier
-            .padding(start = 22.dp, end = 14.dp)
-            .padding(vertical = 5.dp)
-            .height(0.65.dp)
-            .background((Color.Black withNight Color.White).copy(alpha = 0.1f))
-    )
