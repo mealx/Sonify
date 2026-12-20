@@ -500,7 +500,6 @@ object SonifyQQBridge {
         val title = resolved.title?.trim().orEmpty()
         if (ref.isEmpty() || title.isEmpty()) return null
         return JSONObject().apply {
-            val cover = carCoverUrl(resolved)
             put("id", ref)
             put("mid", ref)
             put("title", title)
@@ -509,64 +508,18 @@ object SonifyQQBridge {
             put("genre", "")
             put("isAudition", false)
             put("isOrigin", true)
-            // 车机各版本读的键名不统一（Q音自己同一串 JSON 里也并存多套别名），
-            // 这里把封面相关的键全部写成同一个可加载的 http(s) 直链；
-            // CarWith 用 optString 取值，多余键无副作用。
-            put("picUrl", cover)
-            put("coverUrl", cover)
-            put("coverUri", cover)
-            put("albumPic", cover)
             put("singer", JSONObject().apply {
                 put("id", 0L)
                 put("mid", "")
                 put("title", resolved.artists.orEmpty())
-                put("picUrl", cover)
             })
             put("album", JSONObject().apply {
                 put("id", 0L)
                 put("mid", "")
                 put("title", resolved.album.orEmpty())
-                // 车机端只能加载 http(s) 直链：content:// 与裸文件路径一律换成在线匹配封面，
-                // 实在没有就给空串（给死链接 CarWith 会显示灰块/一直转圈）。
-                put("coverUri", cover)
-                put("coverUrl", cover)
-                put("picUrl", cover)
-                put("cover", cover)
-                put("image", cover)
+                put("coverUri", resolved.thumb?.toString().orEmpty())
             })
         }
-    }
-
-    /**
-     * 车机可用的封面直链。
-     *
-     * 首选**本机回环 http**（`http://127.0.0.1:<port>/cover/<key>.jpg`）：车机侧的媒体图只按
-     * http 拉（同类适配项目实测），https CDN 直链在实车上拿不到图。
-     * 回环没命中时退回匹配记录/原始 thumb 里的 http(s) 地址。
-     */
-    private fun carCoverUrl(item: YosMediaItem): String {
-        val mode = yos.music.player.BuildConfig.COVER_MODE
-        val mediaKey = item.mediaId ?: item.uri?.toString().orEmpty()
-        val loopback = yos.music.player.code.cover.LocalCoverServer
-            .urlFor(yos.music.player.code.cover.LocalCoverServer.keyFor(mediaKey))
-
-        // 策略 b：固定地址 + 长缓存，规避「URL 一变它按旧地址取失败」
-        if (mode == "b") {
-            yos.music.player.code.cover.LocalCoverServer.currentUrl()?.let { return it }
-        }
-        // 策略 c：先给 file://（车机只认文件时用），没有再退回回环 http
-        if (mode == "c") {
-            yos.music.player.code.cover.LocalCoverServer.latestFileUri?.let { return it }
-        }
-        loopback?.let { return it }
-
-        val direct = item.thumb?.toString().orEmpty()
-        if (direct.startsWith("http://") || direct.startsWith("https://")) return direct
-        val matched = yos.music.player.data.repositories.LocalOnlineMatchStore
-            .get(yos.music.player.data.repositories.LocalOnlineMatchStore.keyOf(item))
-            ?.coverUrl
-            .orEmpty()
-        return if (matched.startsWith("http")) matched else ""
     }
 
     private fun folderJson(

@@ -12,16 +12,6 @@ object CarWithHooks {
     fun onUserExplicitPlay() = Unit
     fun onSongChanged() = Unit
     fun onQueueChanged() = Unit
-    fun logArtwork(detail: String) = Unit
-    fun probeArtwork(session: MediaSession?): String = ""
-    fun probePlayerArtwork(session: MediaSession?): String = ""
-    fun publishCompatMetadata(
-        context: Context,
-        session: MediaSession?,
-        item: androidx.media3.common.MediaItem?,
-        artworkJpeg: ByteArray?,
-        coverUrl: String?
-    ): String = ""
     fun appendCarControlExtras(
         target: Bundle,
         favorited: Boolean,
