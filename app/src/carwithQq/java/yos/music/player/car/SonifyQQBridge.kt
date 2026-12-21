@@ -567,6 +567,9 @@ object SonifyQQBridge {
 object QPlayLegacyQueueBlocker {
     private const val KEY_MEDIA_URI = "android.media.metadata.MEDIA_URI"
 
+    @Volatile
+    private var stripLogged = false
+
     private fun findField(startClass: Class<*>, fieldName: String): Field? {
         var cur: Class<*>? = startClass
         while (cur != null) {
@@ -608,12 +611,39 @@ object QPlayLegacyQueueBlocker {
             if (!iface.isInterface) return
 
             val proxy = Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { _, method, args ->
-                when {
-                    method.name == "setQueue" -> null
-                    method.name == "setMetadata" && args != null && args.size == 1 -> {
-                        method.invoke(realImpl, stripMediaUri(args[0]))
+                try {
+                    // 关键：MediaSessionImpl 是包私有的嵌套接口，从我们的包反射调用它的方法
+                    // 默认会 IllegalAccessException；必须显式 setAccessible(true)。
+                    // 少了这一步，代理一旦装上就会让 setMetadata/setPlaybackState 全部抛异常，
+                    // 会话元数据发不出去 —— 实车表现就是「连上车机又没有封面了」。
+                    method.isAccessible = true
+                    when {
+                        method.name == "setQueue" -> null
+                        method.name == "setMetadata" && args != null && args.size == 1 -> {
+                            val original = args[0]
+                            val stripped = stripMediaUri(original)
+                            val changed = original != null && stripped !== original
+                            if (changed && !stripLogged) {
+                                stripLogged = true
+                                QQBridgeLog.log("session", "legacy setMetadata: MEDIA_URI 已摘除")
+                            }
+                            method.invoke(realImpl, stripped)
+                        }
+                        else -> if (args == null) method.invoke(realImpl) else method.invoke(realImpl, *args)
                     }
-                    else -> if (args == null) method.invoke(realImpl) else method.invoke(realImpl, *args)
+                } catch (t: java.lang.reflect.InvocationTargetException) {
+                    val cause = t.targetException ?: t
+                    QQBridgeLog.log(
+                        "session",
+                        "legacy ${method.name} 抛异常: ${cause.javaClass.simpleName}: ${cause.message}"
+                    )
+                    throw cause
+                } catch (t: Throwable) {
+                    QQBridgeLog.log(
+                        "session",
+                        "legacy ${method.name} 代理失败: ${t.javaClass.simpleName}: ${t.message}"
+                    )
+                    throw t
                 }
             }
             compatImplField.set(sessionCompat, proxy)
