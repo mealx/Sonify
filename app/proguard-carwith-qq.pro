@@ -16,4 +16,7 @@
 -keepclassmembers class androidx.media3.session.legacy.MediaSessionCompat {
     *;
 }
+# 摘除 MEDIA_URI 时用到 getBundle()（编译期引用）与 Bundle 构造器（反射）；
+# keep 住成员名，避免 R8 改名后反射路径失效。
+-keep class androidx.media3.session.legacy.MediaMetadataCompat { *; }
 -keep interface androidx.media3.session.legacy.MediaSessionCompat$MediaSessionImpl { *; }

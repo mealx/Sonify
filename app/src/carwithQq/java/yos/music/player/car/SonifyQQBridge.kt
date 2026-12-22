@@ -570,6 +570,9 @@ object QPlayLegacyQueueBlocker {
     @Volatile
     private var stripLogged = false
 
+    @Volatile
+    private var noKeyLogged = false
+
     private fun findField(startClass: Class<*>, fieldName: String): Field? {
         var cur: Class<*>? = startClass
         while (cur != null) {
@@ -581,20 +584,39 @@ object QPlayLegacyQueueBlocker {
 
     /**
      * 从 `MediaMetadataCompat` 的 Bundle 里摘掉 `MEDIA_URI`，返回新的同类型实例；
-     * 没有该键（或任何一步反射失败）就原样返回，保证零侵入。
+     * 没有该键就原样返回（零侵入）。
+     *
+     * 注意：`getBundle()` 必须是**编译期类型引用**（compat.bundle），不能写成
+     * `getMethod("getBundle")` —— 发布包经过 R8，`getBundle` 这类公开方法名会被重命名，
+     * 按名字反射会静默失效，表现又是「代理装上了但没摘掉 MEDIA_URI」。
+     * 构造器不会被重命名，而且 Builder.build() 内部就在用 `MediaMetadataCompat(Bundle)`，
+     * R8 不会把它裁掉，所以这里反射新建一份是安全的（另有 proguard keep 兜底）。
      */
     private fun stripMediaUri(metadata: Any?): Any? {
         if (metadata == null) return null
+        val compat = metadata as? androidx.media3.session.legacy.MediaMetadataCompat
+            ?: return metadata
         return runCatching {
-            val bundle = metadata.javaClass.getMethod("getBundle").invoke(metadata) as? Bundle
-                ?: return metadata
-            if (!bundle.containsKey(KEY_MEDIA_URI)) return metadata
+            val bundle = compat.bundle
+            if (!bundle.containsKey(KEY_MEDIA_URI)) {
+                if (!noKeyLogged) {
+                    noKeyLogged = true
+                    QQBridgeLog.log("session", "legacy setMetadata: bundle 里没有 MEDIA_URI（keys=${bundle.keySet().size}）")
+                }
+                return metadata
+            }
             val copy = Bundle(bundle)
             copy.remove(KEY_MEDIA_URI)
-            val ctor = metadata.javaClass.getDeclaredConstructor(Bundle::class.java)
+            val ctor = compat.javaClass.getDeclaredConstructor(Bundle::class.java)
             ctor.isAccessible = true
             ctor.newInstance(copy)
-        }.getOrDefault(metadata)
+        }.getOrElse { e ->
+            QQBridgeLog.log(
+                "session",
+                "legacy stripMediaUri 失败: ${e.javaClass.simpleName}: ${e.message}"
+            )
+            metadata
+        }
     }
 
     fun install(session: MediaSession) {
