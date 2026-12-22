@@ -599,16 +599,35 @@ object QPlayLegacyQueueBlocker {
 
     fun install(session: MediaSession) {
         runCatching {
-            val sessionImpl = findField(session.javaClass, "impl")?.get(session) ?: return
-            val legacyStub = findField(sessionImpl.javaClass, "sessionLegacyStub")?.get(sessionImpl) ?: return
-            val sessionCompat = findField(legacyStub.javaClass, "sessionCompat")?.get(legacyStub) ?: return
-            // Media3 1.4.0 的 vendored MediaSessionCompat 字段名是 mImpl
+            val sessionImpl = findField(session.javaClass, "impl")?.get(session)
+                ?: run { QQBridgeLog.log("session", "legacy 代理未挂: MediaSession.impl=null"); return }
+            val legacyStub = findField(sessionImpl.javaClass, "sessionLegacyStub")?.get(sessionImpl)
+                ?: run { QQBridgeLog.log("session", "legacy 代理未挂: sessionLegacyStub=null"); return }
+            val sessionCompat = findField(legacyStub.javaClass, "sessionCompat")?.get(legacyStub)
+                ?: run { QQBridgeLog.log("session", "legacy 代理未挂: sessionCompat=null"); return }
+            // Media3 1.4.0 的 vendored MediaSessionCompat 字段名是 mImpl（不是 impl）。
+            // R8 会重命名没有 keep 的字段：先按名找，再按类型兜底，不依赖名字。
             val compatImplField = findField(sessionCompat.javaClass, "mImpl")
                 ?: findField(sessionCompat.javaClass, "impl")
-                ?: return
-            val realImpl = compatImplField.get(sessionCompat) ?: return
+                ?: sessionCompat.javaClass.declaredFields.firstOrNull {
+                    it.type.name.endsWith("MediaSessionCompat\$MediaSessionImpl") ||
+                        it.type.simpleName == "MediaSessionImpl"
+                }?.apply { isAccessible = true }
+                ?: run {
+                    QQBridgeLog.log(
+                        "session",
+                        "legacy 代理未挂: 找不到 MediaSessionImpl 字段, fields=" +
+                            sessionCompat.javaClass.declaredFields.joinToString { it.name + ":" + it.type.simpleName }
+                    )
+                    return
+                }
+            val realImpl = compatImplField.get(sessionCompat)
+                ?: run { QQBridgeLog.log("session", "legacy 代理未挂: mImpl=null"); return }
             val iface = compatImplField.type
-            if (!iface.isInterface) return
+            if (!iface.isInterface) {
+                QQBridgeLog.log("session", "legacy 代理未挂: field type 不是接口: ${iface.name}")
+                return
+            }
 
             val proxy = Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { _, method, args ->
                 try {
@@ -652,7 +671,7 @@ object QPlayLegacyQueueBlocker {
                 "CarWith legacy 代理已生效（setQueue 屏蔽 + setMetadata 摘除 MEDIA_URI）"
             )
         }.onFailure { e ->
-            QQBridgeLog.log("session", "CarWith legacy 代理挂载失败: ${e.message}")
+            QQBridgeLog.log("session", "CarWith legacy 代理挂载失败: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 }
